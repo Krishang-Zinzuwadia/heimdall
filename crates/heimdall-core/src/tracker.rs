@@ -45,11 +45,12 @@ pub struct DisplayRect {
 }
 
 impl DisplayRect {
+    /// Half-open containment: `[x, x + w) x [y, y + h)`, matching `clamp`.
     pub fn contains(&self, point: Point) -> bool {
         point.x >= self.x
-            && point.x <= self.x + self.w
+            && point.x < self.x + self.w
             && point.y >= self.y
-            && point.y <= self.y + self.h
+            && point.y < self.y + self.h
     }
 
     /// Clamps a point into the display rectangle (inclusive bounds minus 1 px).

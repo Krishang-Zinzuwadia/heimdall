@@ -98,7 +98,9 @@ pub struct ChordDetector {
     consumed_up: HashSet<PhysicalKey>,
     candidate: Option<Candidate>,
     hold_active: Option<usize>,
-    first_member_down_ms: [Option<u64>; 2],
+    /// Timestamp of the most recent chord-modifier press, used to bound the
+    /// modifier-to-key rollover window for key chords.
+    last_modifier_down_ms: [Option<u64>; 2],
     last_toggle_ms: Option<u64>,
     armed: bool,
 }
@@ -112,7 +114,7 @@ impl ChordDetector {
             consumed_up: HashSet::new(),
             candidate: None,
             hold_active: None,
-            first_member_down_ms: [None, None],
+            last_modifier_down_ms: [None, None],
             last_toggle_ms: None,
             armed: false,
         }
@@ -142,7 +144,7 @@ impl ChordDetector {
         self.consumed_up.clear();
         self.candidate = None;
         self.hold_active = None;
-        self.first_member_down_ms = [None, None];
+        self.last_modifier_down_ms = [None, None];
         self.modifiers = ModifierMask::empty();
     }
 
@@ -214,10 +216,6 @@ impl ChordDetector {
         self.modifiers_down(chord) == chord.modifiers().len() && self.chord_key_down(chord)
     }
 
-    fn any_member_down(&self, chord: &Chord) -> bool {
-        self.members_pressed(chord) > 0
-    }
-
     fn chord_has_extra_key(&self, chord: &Chord) -> bool {
         self.pressed.iter().any(|(key, count)| *count > 0 && !Self::is_member(chord, *key))
     }
@@ -274,9 +272,6 @@ impl ChordDetector {
         }
 
         let n_chords = self.chord_count();
-        let had_any_member: Vec<bool> = (0..n_chords)
-            .map(|i| self.chord_for(i).map(|chord| self.any_member_down(chord)).unwrap_or(false))
-            .collect();
 
         if input.down {
             *self.pressed.entry(input.key).or_insert(0) += 1;
@@ -284,10 +279,13 @@ impl ChordDetector {
                 self.modifiers.insert(m);
                 decision.actions.push(ChordAction::PhysicalModifiersChanged(self.modifiers));
             }
+            // The chord rollover window is measured from the most recent
+            // chord-modifier press to the chord key press (a modifier held from
+            // earlier must not block later key taps while it stays down).
             for i in 0..n_chords {
-                if let Some(chord) = self.chord_for(i) {
-                    if !had_any_member[i] && Self::is_member(chord, input.key) {
-                        self.first_member_down_ms[i] = Some(input.ts_ms);
+                if let (PhysicalKey::Modifier(m), Some(chord)) = (input.key, self.chord_for(i)) {
+                    if chord.has_modifier(m) {
+                        self.last_modifier_down_ms[i] = Some(input.ts_ms);
                     }
                 }
             }
@@ -313,9 +311,17 @@ impl ChordDetector {
                 if !self.all_members_down(&chord) {
                     continue;
                 }
-                let window_ok = self.first_member_down_ms[i]
-                    .map(|start| input.ts_ms.saturating_sub(start) <= self.config.chord_window_ms)
-                    .unwrap_or(true);
+                // Rollover window applies to key chords (last modifier -> key).
+                // Modifier-only chords fire on clean release and need no window.
+                let window_ok = if chord.key().is_some() {
+                    self.last_modifier_down_ms[i]
+                        .map(|start| {
+                            input.ts_ms.saturating_sub(start) <= self.config.chord_window_ms
+                        })
+                        .unwrap_or(true)
+                } else {
+                    true
+                };
                 if !window_ok {
                     continue;
                 }
@@ -445,8 +451,17 @@ impl ChordDetector {
 
             for i in 0..n_chords {
                 if let Some(chord) = self.chord_for(i) {
-                    if !self.any_member_down(chord) {
-                        self.first_member_down_ms[i] = None;
+                    let key_released = !matches!(input.key, PhysicalKey::Modifier(_))
+                        && chord
+                            .key()
+                            .map(|k| Self::key_matches_chord_key(k, input.key))
+                            .unwrap_or(false);
+                    let any_modifier_down = chord
+                        .modifiers()
+                        .iter()
+                        .any(|m| self.key_pressed(PhysicalKey::Modifier(*m)));
+                    if key_released || !any_modifier_down {
+                        self.last_modifier_down_ms[i] = None;
                     }
                 }
             }

@@ -2,7 +2,7 @@
 
 > Webcam gaze control with blink-to-click for the desktop.
 
-**Status: Phase 4 complete** — cross-platform adapters (Windows, Linux X11, macOS), optional ONNX Runtime + hardware camera features, adaptive degradation ladder, lifecycle hardening, user/privacy/limitations docs, license, and CI build workflow. See [docs/12-build-plan.md](docs/12-build-plan.md) for phase progress; Phase 5 adds the full test suite and end-to-end verification.
+**Status: Phase 5 complete** — 167 automated tests (unit, integration, property-based safety invariants, CLI end-to-end), green workspace test suite, and documented end-to-end verification. See [docs/test-report.md](docs/test-report.md) and [docs/12-build-plan.md](docs/12-build-plan.md) for details and the remaining hardware checklist.
 
 ## What it is
 
@@ -49,6 +49,7 @@ Read in order for a full picture, or jump to what you need.
 | [User Guide](docs/user-guide.md) | Install, quick start, hotkeys, calibration, blink setup, interaction, settings, CLI reference |
 | [Privacy Notice](docs/privacy.md) | Data map, camera guarantees, encryption, deletion, legal notes |
 | [Known Limitations](docs/known-limitations.md) | Accuracy envelope, platform limits, build status, non-goals |
+| [Test Report](docs/test-report.md) | Phase 5 automated suite summary, bugs found & fixed, end-to-end results, hardware checklist |
 
 Architecture decision records live in [`docs/architecture/adr/`](docs/architecture/adr/).
 
@@ -93,6 +94,15 @@ cargo run -p heimdall-research -- metrics --errors-px 10,20,30,120 --latencies-m
 ```
 
 Workspace layout: `crates/heimdall-core` (pure domain logic), `heimdall-config`, `heimdall-vision`, `heimdall-platform`, `heimdall-app`, `heimdall-research`, and `src-tauri` (desktop shell + `ui/` webviews). Architecture details live in [docs/01-architecture.md](docs/01-architecture.md); phase plan in [docs/12-build-plan.md](docs/12-build-plan.md).
+
+### Tests
+
+```bash
+cargo test --workspace                          # 167 tests (unit, integration, property, CLI e2e)
+cargo test -p heimdall-core --test safety_property_tests
+```
+
+The Phase 5 suite covers the activation FSM, chord parsing/detection, tracker math, calibration, blink taxonomy and intent engine, adaptive degradation, encrypted profile storage, blink setup, calibration flow, controller integration (arm → calibrate → track → click → disarm, modifier-leak blocking, pause/timeout, fault recovery, mouse preemption, lifecycle notices), the full simulation runner, both CLI binaries, platform adapters, and property-based safety invariants. See [docs/test-report.md](docs/test-report.md) for coverage details, bugs found during testing, and the hardware/manual checklist.
 
 ### Desktop app (Tauri 2)
 
