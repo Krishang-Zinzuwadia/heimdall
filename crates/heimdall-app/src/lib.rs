@@ -4,6 +4,7 @@
 pub mod blink_setup;
 pub mod calibration_flow;
 pub mod controller;
+pub mod performance;
 pub mod profile_store;
 pub mod sim;
 

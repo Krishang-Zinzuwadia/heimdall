@@ -2,7 +2,7 @@
 
 > Webcam gaze control with blink-to-click for the desktop.
 
-**Status: Phase 3 complete** — Tauri 2 desktop shell with tray, settings/calibration/blink UI, click-through overlay HUD, onboarding, diagnostics, and profile management. See [docs/12-build-plan.md](docs/12-build-plan.md) for phase progress.
+**Status: Phase 4 complete** — cross-platform adapters (Windows, Linux X11, macOS), optional ONNX Runtime + hardware camera features, adaptive degradation ladder, lifecycle hardening, user/privacy/limitations docs, license, and CI build workflow. See [docs/12-build-plan.md](docs/12-build-plan.md) for phase progress; Phase 5 adds the full test suite and end-to-end verification.
 
 ## What it is
 
@@ -46,6 +46,9 @@ Read in order for a full picture, or jump to what you need.
 | [10 — Privacy & Security](docs/10-privacy-and-security.md) | Data map, legal notes, threat model, storage, supply chain |
 | [11 — Roadmap & Risks](docs/11-roadmap-and-risks.md) | Milestones M0–M5, exit criteria, risk register, open questions |
 | [12 — Build Execution Plan](docs/12-build-plan.md) | Execution phases 1–5, issue breakdown, PR batching, testing-in-phase-5 rule |
+| [User Guide](docs/user-guide.md) | Install, quick start, hotkeys, calibration, blink setup, interaction, settings, CLI reference |
+| [Privacy Notice](docs/privacy.md) | Data map, camera guarantees, encryption, deletion, legal notes |
+| [Known Limitations](docs/known-limitations.md) | Accuracy envelope, platform limits, build status, non-goals |
 
 Architecture decision records live in [`docs/architecture/adr/`](docs/architecture/adr/).
 
@@ -78,11 +81,12 @@ hotkey chord ──► Controller (activation FSM) ──► Camera ──► Vi
 
 ## Development
 
-Requirements: Rust 1.80+ (stable) and Cargo. The workspace is Rust-only — no Python or Node build step for the core crates.
+Requirements: Rust 1.92+ (stable; pinned via `rust-toolchain.toml`) and Cargo. The workspace is Rust-only — no Python or Node build step for the core crates.
 
 ```bash
 cargo check --workspace
-cargo run -p heimdall-app                                              # CLI binary
+cargo check -p heimdall-vision --features onnx,camera    # ONNX Runtime + hardware camera features
+cargo run -p heimdall-app -- sim                         # headless end-to-end simulation
 cargo run -p heimdall-research -- info
 cargo run -p heimdall-research -- synth --duration-ms 12000
 cargo run -p heimdall-research -- metrics --errors-px 10,20,30,120 --latencies-ms 50,80,95,200
@@ -96,7 +100,7 @@ Workspace layout: `crates/heimdall-core` (pure domain logic), `heimdall-config`,
 cargo run -p heimdall-desktop
 ```
 
-The Phase 3 desktop shell drives every flow with a deterministic **scripted demo vision backend** (no camera needed): use **Start demo session** to watch the 9-point calibration, overlay reticle, dwell ring, dwell/long-blink clicks, prolonged-closure/wink rejection, face-loss pause, and Esc disarm; the **Blink setup** tab runs the guided routine; **Settings**, **Profiles**, **Diagnostics**, and the first-run onboarding wizard are wired to the same Rust controller and encrypted profile store. Real camera capture + ONNX inference arrive in Phase 4.
+The desktop shell drives every flow with a deterministic **scripted demo vision backend** (no camera needed): use **Start demo session** to watch the 9-point calibration, overlay reticle, dwell ring, dwell/long-blink clicks, prolonged-closure/wink rejection, face-loss pause, and Esc disarm; the **Blink setup** tab runs the guided routine; **Settings**, **Profiles**, **Diagnostics**, and the first-run onboarding wizard are wired to the same Rust controller and encrypted profile store. Hardware camera capture (`camera` feature, `nokhwa`) and ONNX Runtime inference (`onnx` feature, `ort`) are implemented behind Cargo features; no model artifacts are bundled, and live hardware verification is part of the Phase 5 checklist. See [docs/user-guide.md](docs/user-guide.md), [docs/privacy.md](docs/privacy.md), and [docs/known-limitations.md](docs/known-limitations.md).
 
 ## Open questions to settle before M1
 

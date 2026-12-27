@@ -6,6 +6,9 @@ use crate::blink_setup::{BlinkSetup, BlinkSetupEvent, BlinkSetupParams};
 use crate::calibration_flow::{
     CalibrationEvent, CalibrationFlow, CalibrationOutcome, CalibrationParams, CalibrationPhase,
 };
+use crate::performance::{
+    DegradationLevel, PerformanceMonitor, PerformanceMonitorConfig, PerformanceSnapshot,
+};
 use crate::profile_store::{IntentProfile, ProfileStore, StoreError};
 use heimdall_config::{Config, HotkeyMode, Paths};
 use heimdall_core::calibration::{
@@ -28,6 +31,7 @@ use heimdall_core::tracker::{
 use heimdall_platform::{DisplayInfo, DisplayProvider, ForegroundMonitor, PointerBackend};
 use heimdall_vision::{Frame, FrameSource, VisionOutput, VisionProcessor};
 use serde::{Deserialize, Serialize};
+use std::time::Instant;
 use thiserror::Error;
 
 #[derive(Debug, Error)]
@@ -126,6 +130,8 @@ pub struct Controller {
     last_quality_hint_ms: Option<u64>,
     clicks_injected: u32,
     frames_processed: u64,
+    perf: PerformanceMonitor,
+    last_perf_probe_ms: u64,
 }
 
 impl Controller {
@@ -195,6 +201,8 @@ impl Controller {
             last_quality_hint_ms: None,
             clicks_injected: 0,
             frames_processed: 0,
+            perf: PerformanceMonitor::new(PerformanceMonitorConfig::default()),
+            last_perf_probe_ms: 0,
         })
     }
 
@@ -450,14 +458,35 @@ impl Controller {
         events
     }
 
-    /// Feeds one captured frame through vision, tracker, intent, and injection.
+    /// Feeds one captured frame through vision, tracker, intent, and injection,
+    /// recording per-frame processing time for the adaptive degradation ladder.
     pub fn process_frame(&mut self, frame: Frame) -> Vec<ControllerEvent> {
+        let now_ms = frame.ts_ms;
+        let started = Instant::now();
+        let mut events = self.process_frame_inner(frame);
+        let elapsed_ms = started.elapsed().as_secs_f64() * 1000.0;
+        if let Some(change) = self.perf.record(now_ms, elapsed_ms as f32) {
+            events.push(ControllerEvent::Log {
+                message: format!(
+                    "Performance level {} -> {} (avg {:.1} ms/frame)",
+                    change.from.as_u8(),
+                    change.to.as_u8(),
+                    change.avg_frame_ms
+                ),
+                ts_ms: now_ms,
+            });
+        }
+        events
+    }
+
+    fn process_frame_inner(&mut self, frame: Frame) -> Vec<ControllerEvent> {
         let mut events = Vec::new();
         let now_ms = frame.ts_ms;
         self.frames_processed = self.frames_processed.saturating_add(1);
 
+        let current_state = self.fsm.state();
         if !matches!(
-            self.fsm.state(),
+            current_state,
             SessionState::Arming
                 | SessionState::Calibrating
                 | SessionState::Tracking
@@ -467,6 +496,29 @@ impl Controller {
         }
         if frame.epoch != self.fsm.epoch() {
             return events;
+        }
+        if current_state == SessionState::Tracking {
+            // Adaptive degradation: stride frames according to the current level;
+            // at `Paused` only occasional probe frames are processed so the
+            // monitor can recover if load drops.
+            let skip = match self.perf.level() {
+                DegradationLevel::Full
+                | DegradationLevel::FaceDetectSkip
+                | DegradationLevel::LightweightModel => false,
+                DegradationLevel::LowFps20 => frame.index % 3 == 2,
+                DegradationLevel::LowFps15 => frame.index % 2 == 1,
+                DegradationLevel::Paused => {
+                    if now_ms.saturating_sub(self.last_perf_probe_ms) < 250 {
+                        true
+                    } else {
+                        self.last_perf_probe_ms = now_ms;
+                        false
+                    }
+                }
+            };
+            if skip {
+                return events;
+            }
         }
 
         let out = match self.vision.process(&frame) {
@@ -983,11 +1035,61 @@ impl Controller {
     }
 
     /// Applies a new configuration at runtime (timers, tracker, intent; profiles kept).
-    pub fn apply_config(&mut self, config: Config) {
+    /// If the activation hotkey changed while armed, the session is disarmed first.
+    pub fn apply_config(&mut self, config: Config, now_ms: u64) -> Vec<ControllerEvent> {
+        let mut events = Vec::new();
+        let hotkey_changed = self.options.config.hotkey.chord != config.hotkey.chord
+            || self.options.config.hotkey.secondary_chord != config.hotkey.secondary_chord
+            || self.options.config.hotkey.mode != config.hotkey.mode;
+        if hotkey_changed && self.fsm.state().is_armed() {
+            self.process_fsm_event(
+                ActivationEvent::DisarmRequested { reason: DisarmReason::ConfigChanged },
+                now_ms,
+                &mut events,
+            );
+        }
         self.fsm.set_timing(config.activation_timing());
         self.tracker.update_config(config.tracker_config(self.options.pixels_per_degree));
         self.options.config = config;
         self.refresh_intent_config();
+        events
+    }
+
+    // --- lifecycle notifications ------------------------------------------
+
+    /// OS session locked (auto-disarms when armed).
+    pub fn notify_session_locked(&mut self, now_ms: u64) -> Vec<ControllerEvent> {
+        self.handle_activation(ActivationEvent::SessionLocked, now_ms)
+    }
+
+    /// System suspending / sleeping.
+    pub fn notify_suspended(&mut self, now_ms: u64) -> Vec<ControllerEvent> {
+        self.handle_activation(ActivationEvent::Suspended, now_ms)
+    }
+
+    /// Display layout or scale changed.
+    pub fn notify_display_changed(&mut self, now_ms: u64) -> Vec<ControllerEvent> {
+        self.handle_activation(ActivationEvent::DisplayChanged, now_ms)
+    }
+
+    /// OS permission (hotkey/input) was revoked.
+    pub fn notify_permission_revoked(&mut self, now_ms: u64) -> Vec<ControllerEvent> {
+        self.handle_activation(ActivationEvent::PermissionRevoked, now_ms)
+    }
+
+    /// Camera was unplugged / capture device vanished.
+    pub fn notify_camera_unplugged(&mut self, now_ms: u64) -> Vec<ControllerEvent> {
+        self.handle_activation(ActivationEvent::CameraUnplugged, now_ms)
+    }
+
+    /// Runtime performance snapshot (degradation ladder + rolling frame time).
+    pub fn performance_snapshot(&self) -> PerformanceSnapshot {
+        self.perf.snapshot()
+    }
+
+    /// Current adaptive degradation level.
+    pub fn performance_level(&self) -> DegradationLevel {
+        self.perf.level()
     }
 
     /// Reloads calibration and blink profiles from the store and re-validates

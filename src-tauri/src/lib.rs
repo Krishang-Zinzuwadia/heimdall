@@ -10,6 +10,7 @@ pub mod overlay;
 
 use demo::DemoMode;
 use heimdall_app::controller::{Controller, ControllerDeps, ControllerOptions};
+use heimdall_app::performance::PerformanceSnapshot;
 use heimdall_app::profile_store::ProfileStore;
 use heimdall_config::{Config, HotkeyMode, Paths};
 use heimdall_core::calibration::{ProfileStatus, ValidationMetrics, ValidationStatus};
@@ -160,6 +161,7 @@ pub struct DiagnosticsView {
     pub config_file: String,
     pub config_toml: String,
     pub overlay: OverlayProbe,
+    pub performance: PerformanceSnapshot,
     pub platform: String,
     pub version: String,
 }
@@ -412,24 +414,35 @@ fn get_settings(state: State<'_, AppState>) -> Result<SettingsView, String> {
 }
 
 #[tauri::command]
-fn save_settings(state: State<'_, AppState>, input: SettingsInput) -> Result<StatusView, String> {
-    let mut ctrl = lock_controller(&state)?;
-    let mut cfg = ctrl.config().clone();
-    apply_settings_input(&mut cfg, &input)?;
-    cfg.save(&state.paths).map_err(|e| e.to_string())?;
-    ctrl.apply_config(cfg);
-    drop(ctrl);
+fn save_settings(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    input: SettingsInput,
+) -> Result<StatusView, String> {
+    let events = {
+        let mut ctrl = lock_controller(&state)?;
+        let mut cfg = ctrl.config().clone();
+        apply_settings_input(&mut cfg, &input)?;
+        cfg.save(&state.paths).map_err(|e| e.to_string())?;
+        let events = ctrl.apply_config(cfg, demo::now_ms());
+        drop(ctrl);
+        events
+    };
+    demo::emit_controller_events(&app, events);
     Ok(status_view(&state))
 }
 
 #[tauri::command]
-fn reset_settings(state: State<'_, AppState>) -> Result<StatusView, String> {
+fn reset_settings(app: AppHandle, state: State<'_, AppState>) -> Result<StatusView, String> {
     let cfg = Config::default();
     cfg.save(&state.paths).map_err(|e| e.to_string())?;
-    {
+    let events = {
         let mut ctrl = lock_controller(&state)?;
-        ctrl.apply_config(cfg);
-    }
+        let events = ctrl.apply_config(cfg, demo::now_ms());
+        drop(ctrl);
+        events
+    };
+    demo::emit_controller_events(&app, events);
     Ok(status_view(&state))
 }
 
@@ -511,24 +524,28 @@ fn delete_intent_profile(state: State<'_, AppState>) -> Result<StatusView, Strin
 }
 
 #[tauri::command]
-fn delete_all_data(state: State<'_, AppState>) -> Result<StatusView, String> {
+fn delete_all_data(app: AppHandle, state: State<'_, AppState>) -> Result<StatusView, String> {
     state.store.delete_all_data().map_err(|e| e.to_string())?;
-    {
+    let events = {
         let mut ctrl = lock_controller(&state)?;
-        ctrl.apply_config(Config::default());
+        let events = ctrl.apply_config(Config::default(), demo::now_ms());
         ctrl.reload_profiles();
-    }
+        drop(ctrl);
+        events
+    };
+    demo::emit_controller_events(&app, events);
     Ok(status_view(&state))
 }
 
 #[tauri::command]
 fn get_diagnostics(state: State<'_, AppState>) -> Result<DiagnosticsView, String> {
-    let (blink_phase, vision_name, config_toml) = {
+    let (blink_phase, vision_name, config_toml, performance) = {
         let ctrl = lock_controller(&state)?;
         let phase = ctrl.blink_setup_phase().map(|p| format!("{p:?}"));
         let vision = ctrl.vision_name();
         let toml = toml::to_string_pretty(ctrl.config()).unwrap_or_default();
-        (phase, vision, toml)
+        let perf = ctrl.performance_snapshot();
+        (phase, vision, toml, perf)
     };
     let overlay = state.overlay_probe.lock().map(|p| p.clone()).unwrap_or_default();
     Ok(DiagnosticsView {
@@ -540,6 +557,7 @@ fn get_diagnostics(state: State<'_, AppState>) -> Result<DiagnosticsView, String
         config_file: state.paths.config_file().display().to_string(),
         config_toml,
         overlay,
+        performance,
         platform: std::env::consts::OS.to_string(),
         version: env!("CARGO_PKG_VERSION").to_string(),
     })

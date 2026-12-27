@@ -1,21 +1,27 @@
 //! Vision pipeline types, quality gates, ONNX preprocessing/manifest helpers,
 //! scripted synthetic vision provider, and camera capture primitives.
 //!
-//! The real ONNX Runtime (`ort`) inference and hardware camera capture land in
-//! Phase 4 behind the traits defined here.
+//! Real ONNX Runtime inference (`ort`) and hardware webcam capture (`nokhwa`)
+//! are available behind the optional `onnx` and `camera` Cargo features.
 
 pub mod camera;
+#[cfg(feature = "camera")]
+pub mod camera_nokhwa;
 pub mod decode;
 pub mod features;
 pub mod frame;
 pub mod manifest;
 pub mod observation;
+#[cfg(feature = "onnx")]
+pub mod onnx;
 pub mod pipeline;
 pub mod preprocess;
 pub mod quality;
 pub mod scripted;
 
 pub use camera::{FrameSource, LatestFrameSlot, NoopFrameSource, SyntheticFrameSource};
+#[cfg(feature = "camera")]
+pub use camera_nokhwa::NokhwaFrameSource;
 pub use decode::{decode_gaze_bins, normalized_entropy, softmax};
 pub use features::assemble_features;
 pub use frame::Frame;
@@ -27,6 +33,8 @@ pub use observation::{
     EyeClosureSignal, FaceBox, FaceDetection, FrameStats, GazeSample, GazeVector, HeadPose,
     IrisOffsets, LandmarkResult, SampleDropReason, VisionOutput,
 };
+#[cfg(feature = "onnx")]
+pub use onnx::{OnnxFaceDetector, OnnxGazeEstimator, OnnxLandmarkDetector, OrtRuntime, OrtSession};
 pub use pipeline::{
     FaceDetector, GazeEstimator, LandmarkDetector, VisionError, VisionPipeline, VisionProcessor,
 };

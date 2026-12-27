@@ -229,6 +229,9 @@ async function refreshDiagnostics() {
   $("diag-version").textContent = d.version;
   $("diag-pointer").textContent = `${d.pointer_actions} / ${d.pointer_clicks}`;
   $("diag-blink-phase").textContent = d.blink_setup_phase || "idle";
+  $("diag-perf").textContent = d.performance
+    ? `${d.performance.level} · ${d.performance.level_name} (avg ${fmt(d.performance.avg_frame_ms, 1)} ms)`
+    : "—";
   $("diag-overlay-ct").textContent = d.overlay.click_through_ok ? "OK" : "FAILED";
   $("diag-overlay-cap").textContent = d.overlay.capture_excluded ? "excluded" : "not excluded";
   $("diag-overlay-msg").textContent = d.overlay.message;
