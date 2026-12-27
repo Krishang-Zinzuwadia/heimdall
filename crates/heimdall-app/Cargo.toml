@@ -1,11 +1,15 @@
 [package]
 name = "heimdall-app"
-description = "Heimdall application: controller orchestration, CLI, and desktop wiring"
+description = "Heimdall application: controller orchestration, calibration flow, blink setup, CLI"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 authors.workspace = true
 repository.workspace = true
+
+[lib]
+name = "heimdall_app"
+path = "src/lib.rs"
 
 [[bin]]
 name = "heimdall"
@@ -16,7 +20,15 @@ heimdall-core.workspace = true
 heimdall-config.workspace = true
 heimdall-vision.workspace = true
 heimdall-platform.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+toml.workspace = true
+thiserror.workspace = true
 anyhow.workspace = true
 clap.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
+sha2.workspace = true
+hex.workspace = true
+chacha20poly1305 = "0.10"
+rand = "0.8"

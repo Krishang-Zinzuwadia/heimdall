@@ -1,6 +1,6 @@
 [package]
 name = "heimdall-vision"
-description = "Camera capture, ONNX inference, and visual feature extraction for Heimdall"
+description = "Camera capture, vision pipeline, ONNX scaffolding, and feature extraction for Heimdall"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -10,4 +10,7 @@ repository.workspace = true
 [dependencies]
 heimdall-core.workspace = true
 serde.workspace = true
+serde_json.workspace = true
 thiserror.workspace = true
+sha2.workspace = true
+hex.workspace = true

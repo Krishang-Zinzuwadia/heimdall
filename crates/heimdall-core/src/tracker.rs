@@ -524,6 +524,13 @@ impl Tracker {
         self.mouse_override_until_ms.map(|until| now_ms < until).unwrap_or(false)
     }
 
+    /// Call when a closure begins. Drops the current fixation window without
+    /// releasing the held pointer position, so the blink does not smear the
+    /// pre-blink fixation into the post-blink gaze.
+    pub fn on_blink_start(&mut self) {
+        self.cancel_motion();
+    }
+
     /// Call when eyes reopen after a closure. The tracker waits
     /// `post_blink_reacquire_ms`, drops the old fixation window, and reacquires
     /// from the next stable fixation (saccades made inside the blink are absorbed).

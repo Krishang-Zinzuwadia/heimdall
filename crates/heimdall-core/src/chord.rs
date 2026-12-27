@@ -90,7 +90,7 @@ impl ModifierMask {
 }
 
 /// Named non-modifier keys supported in chords.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum NamedKey {
     Escape,
     Space,
@@ -160,7 +160,7 @@ impl NamedKey {
 }
 
 /// A non-modifier key token in a chord.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Key {
     /// A single printable ASCII character, stored uppercase for letters.
     Char(char),
