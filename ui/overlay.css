@@ -1,0 +1,181 @@
+html,
+body {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: transparent;
+  font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
+  user-select: none;
+}
+
+#stage {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+}
+
+.hidden {
+  display: none !important;
+}
+
+#reticle,
+#dwell,
+#click-pulse,
+#cal-target {
+  position: absolute;
+  left: 0;
+  top: 0;
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+}
+
+#reticle {
+  width: 34px;
+  height: 34px;
+  transition: opacity 0.12s ease;
+}
+
+.reticle-ring {
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  border: 2px solid rgba(96, 180, 255, 0.95);
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.45), 0 0 16px rgba(96, 180, 255, 0.45);
+}
+
+.reticle-dot {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 5px;
+  height: 5px;
+  margin: -2.5px 0 0 -2.5px;
+  border-radius: 50%;
+  background: #ffffff;
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.5);
+}
+
+#reticle.fixated .reticle-ring {
+  border-color: rgba(79, 209, 139, 0.95);
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.45), 0 0 18px rgba(79, 209, 139, 0.55);
+}
+
+#reticle.frozen {
+  opacity: 0.45;
+}
+
+#reticle.frozen .reticle-ring {
+  border-style: dashed;
+  border-color: rgba(255, 255, 255, 0.85);
+}
+
+#dwell {
+  overflow: visible;
+}
+
+.dwell-track {
+  fill: none;
+  stroke: rgba(255, 255, 255, 0.18);
+  stroke-width: 4;
+}
+
+.dwell-arc {
+  fill: none;
+  stroke: #4fd18b;
+  stroke-width: 4;
+  stroke-linecap: round;
+  transform: rotate(-90deg);
+  transform-origin: 48px 48px;
+  transition: stroke-dashoffset 0.08s linear;
+  filter: drop-shadow(0 0 6px rgba(79, 209, 139, 0.65));
+}
+
+#click-pulse {
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  border: 3px solid #4fd18b;
+  box-shadow: 0 0 14px rgba(79, 209, 139, 0.8);
+}
+
+#click-pulse.pulse {
+  animation: click-pulse 0.38s ease-out forwards;
+}
+
+@keyframes click-pulse {
+  from {
+    opacity: 1;
+    transform: translate(-50%, -50%) scale(0.5);
+  }
+  to {
+    opacity: 0;
+    transform: translate(-50%, -50%) scale(2.4);
+  }
+}
+
+#cal-target {
+  width: 20px;
+  height: 20px;
+}
+
+.cal-dot {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 18px;
+  height: 18px;
+  margin: -9px 0 0 -9px;
+  border-radius: 50%;
+  background: #ffffff;
+  box-shadow: 0 0 0 2px rgba(0, 0, 0, 0.65), 0 0 18px rgba(96, 180, 255, 0.9);
+}
+
+.cal-ring {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 54px;
+  height: 54px;
+  margin: -27px 0 0 -27px;
+  border-radius: 50%;
+  border: 3px solid rgba(96, 180, 255, 0.9);
+  opacity: 0;
+}
+
+#cal-target.pulse .cal-ring {
+  animation: cal-ring 1.2s linear forwards;
+}
+
+@keyframes cal-ring {
+  0% {
+    opacity: 0.9;
+    transform: scale(1.9);
+  }
+  80% {
+    opacity: 0.7;
+    transform: scale(0.45);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(0.35);
+  }
+}
+
+#chip {
+  position: absolute;
+  left: 50%;
+  bottom: 46px;
+  transform: translateX(-50%);
+  background: rgba(10, 15, 24, 0.86);
+  border: 1px solid rgba(96, 180, 255, 0.55);
+  color: #e8eef8;
+  border-radius: 999px;
+  padding: 8px 18px;
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: 0.2px;
+  box-shadow: 0 10px 24px rgba(0, 0, 0, 0.45);
+  white-space: nowrap;
+}

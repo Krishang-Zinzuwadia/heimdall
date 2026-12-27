@@ -2,7 +2,7 @@
 
 > Webcam gaze control with blink-to-click for the desktop.
 
-**Status: Phase 1 complete** — Rust workspace and core engine implemented. See [docs/12-build-plan.md](docs/12-build-plan.md) for phase progress.
+**Status: Phase 3 complete** — Tauri 2 desktop shell with tray, settings/calibration/blink UI, click-through overlay HUD, onboarding, diagnostics, and profile management. See [docs/12-build-plan.md](docs/12-build-plan.md) for phase progress.
 
 ## What it is
 
@@ -88,7 +88,15 @@ cargo run -p heimdall-research -- synth --duration-ms 12000
 cargo run -p heimdall-research -- metrics --errors-px 10,20,30,120 --latencies-ms 50,80,95,200
 ```
 
-Workspace layout: `crates/heimdall-core` (pure domain logic), `heimdall-config`, `heimdall-vision`, `heimdall-platform`, `heimdall-app`, `heimdall-research`. Architecture details live in [docs/01-architecture.md](docs/01-architecture.md); phase plan in [docs/12-build-plan.md](docs/12-build-plan.md).
+Workspace layout: `crates/heimdall-core` (pure domain logic), `heimdall-config`, `heimdall-vision`, `heimdall-platform`, `heimdall-app`, `heimdall-research`, and `src-tauri` (desktop shell + `ui/` webviews). Architecture details live in [docs/01-architecture.md](docs/01-architecture.md); phase plan in [docs/12-build-plan.md](docs/12-build-plan.md).
+
+### Desktop app (Tauri 2)
+
+```bash
+cargo run -p heimdall-desktop
+```
+
+The Phase 3 desktop shell drives every flow with a deterministic **scripted demo vision backend** (no camera needed): use **Start demo session** to watch the 9-point calibration, overlay reticle, dwell ring, dwell/long-blink clicks, prolonged-closure/wink rejection, face-loss pause, and Esc disarm; the **Blink setup** tab runs the guided routine; **Settings**, **Profiles**, **Diagnostics**, and the first-run onboarding wizard are wired to the same Rust controller and encrypted profile store. Real camera capture + ONNX inference arrive in Phase 4.
 
 ## Open questions to settle before M1
 
