@@ -3,7 +3,7 @@
 All automated tests are written in Phase 5 (per `docs/12-build-plan.md`).
 
 ```bash
-cargo test --workspace                      # 167 tests
+cargo test --workspace                      # 168 tests
 cargo test -p heimdall-core --test safety_property_tests
 cargo check -p heimdall-vision --features onnx,camera
 cargo run -p heimdall-app -- sim --verbose  # end-to-end scripted session
@@ -14,7 +14,7 @@ cargo run -p heimdall-app -- sim --verbose  # end-to-end scripted session
 | Crate | Suite | Tests | What it verifies |
 | --- | --- | --- | --- |
 | heimdall-core | `activation_tests.rs` | 18 | FSM state table, epoch bumps, camera gating, arm/chord-release gate, arm timeout, face-lost pause/timeout, grace, injection permits (state/epoch/grace/modifiers), disarm ordering, fault path, disarm reasons/priorities |
-| heimdall-core | `chord_tests.rs` | 21 | Canonical parse/format/validate, forbidden/reserved chords, serde, clean-release modifier chords, key chords, third-key cancel, release window, rollover window, debounce, Esc-while-armed, hold mode, physical modifier mask |
+| heimdall-core | `chord_tests.rs` | 22 | Canonical parse/format/validate, forbidden/reserved chords, serde, clean-release modifier chords, key chords, third-key cancel, release window, rollover window, debounce, Esc-while-armed, hold mode, physical modifier mask, `Fn` modifier + `Fn+Space` default chord |
 | heimdall-core | `tracker_tests.rs` | 13 | One-Euro steady/noise/step/reset, deadband hysteresis, fixation window/dispersion/saccade, hold-to-glide, freeze on eyes closed, post-blink reacquire, mouse preemption policies, epoch isolation, bounds/clamp |
 | heimdall-core | `calibration_tests.rs` | 10 | Degree-2 polynomial layout (210 terms), feature stats, ridge fit accuracy, outlier rejection, validation error paths, validation thresholds/metrics, layout fingerprint sensitivity/order-independence, profile mapping + recentre bias, display selector hysteresis |
 | heimdall-core | `intent_tests.rs` | 21 | Blink hysteresis/interpolation, taxonomy bands (involuntary/intentional/prolonged/wink/asymmetric), doublet gap, gap-joining flicker merge, dwell click + re-arm, guard suppression (grace/modifiers/foreground), long-blink click at frozen target, dwell pause/resume on involuntary blink, spatial cluster guard, prolonged ignore, wink right-click enablement, dwell-90% precedence, cooldown/re-arm after click, epoch reset, session-tracking abort |
@@ -31,7 +31,7 @@ cargo run -p heimdall-app -- sim --verbose  # end-to-end scripted session
 | heimdall-research | `research_tests.rs` | 8 | Deterministic synthetic generator (demo counts, event semantics, seed variation, SplitMix64), replay serde roundtrip + validation failures, percentile/median helpers, error/latency/jitter/hit-rate/blink metric reference values |
 | heimdall-research | `cli_tests.rs` | 3 | Built `heimdall-research` binary e2e: info, synth outputs + replay validation + invalid/malformed replay rejection, metrics JSON |
 
-**Total: 167 tests, all passing** (`cargo test --workspace`, Windows host, Rust stable 1.101).
+**Total: 168 tests, all passing** (`cargo test --workspace`, Windows host, Rust stable 1.101).
 
 ## Bugs found and fixed during Phase 5
 

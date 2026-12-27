@@ -356,3 +356,30 @@ fn key_chord_consumes_modifier_events_only_as_needed() {
     assert!(detector.on_key(up(200, space())).consume);
     assert!(!detector.on_key(up(210, pk(Modifier::Alt))).consume);
 }
+
+#[test]
+fn fn_modifier_is_supported_and_default_chord_is_fn_space() {
+    let chord = Chord::parse("fn+space").unwrap();
+    assert_eq!(chord.to_string(), "Fn+Space");
+    assert_eq!(chord.modifiers(), &[Modifier::Fn]);
+    assert_eq!(chord.key(), Some(Key::Named(NamedKey::Space)));
+    assert!(chord.modifier_mask().contains(Modifier::Fn));
+    assert_eq!(Modifier::ORDER.len(), 5);
+
+    let all = Chord::parse("Fn+Win+Shift+Alt+Ctrl").unwrap();
+    assert_eq!(all.to_string(), "Ctrl+Alt+Shift+Win+Fn");
+
+    let default = Chord::platform_default();
+    assert_eq!(default.to_string(), "Fn+Space");
+    assert_eq!(default.modifiers(), &[Modifier::Fn]);
+    assert_eq!(default.key(), Some(Key::Named(NamedKey::Space)));
+
+    // The Fn+Space chord fires through the pure detector like any key chord.
+    let mut detector = detector_for("Fn+Space");
+    assert!(!detector.on_key(down(100, pk(Modifier::Fn))).consume);
+    let fired = detector.on_key(down(110, space()));
+    assert!(fired.consume);
+    assert_eq!(toggle_count(&fired.actions), 1);
+    assert!(detector.on_key(up(150, space())).consume);
+    assert!(!detector.on_key(up(160, pk(Modifier::Fn))).consume);
+}

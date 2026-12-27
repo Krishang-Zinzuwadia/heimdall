@@ -173,7 +173,7 @@ function renderStatus(s) {
 async function refreshSettings() {
   const s = await invoke("get_settings");
   $("s-chord").value = s.chord || "";
-  $("s-chord").placeholder = s.platform_default_chord || "Ctrl+Win";
+  $("s-chord").placeholder = s.platform_default_chord || "Fn+Space";
   $("s-mode").value = s.mode;
   $("s-arm-grace").value = s.arm_grace_ms;
   $("s-gaze-valid").value = s.gaze_valid_required_ms;

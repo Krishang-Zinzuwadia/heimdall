@@ -71,6 +71,7 @@ const FLAG_SHIFT: u64 = 0x0002_0000;
 const FLAG_CONTROL: u64 = 0x0004_0000;
 const FLAG_ALT: u64 = 0x0008_0000;
 const FLAG_COMMAND: u64 = 0x0010_0000;
+const FLAG_FN: u64 = 0x0080_0000;
 
 // CGEventField
 const FIELD_KEYCODE: u32 = 9;
@@ -217,6 +218,7 @@ fn modifier_for_vk(vk: u16) -> Option<(Modifier, u64)> {
         0x3A | 0x3D => Some((Modifier::Alt, FLAG_ALT)),
         0x38 | 0x3C => Some((Modifier::Shift, FLAG_SHIFT)),
         0x37 | 0x36 => Some((Modifier::Win, FLAG_COMMAND)),
+        0x3F => Some((Modifier::Fn, FLAG_FN)),
         _ => None,
     }
 }
@@ -321,6 +323,9 @@ extern "C" fn tap_callback(
     }
     if flags & FLAG_COMMAND != 0 {
         mask.insert(Modifier::Win);
+    }
+    if flags & FLAG_FN != 0 {
+        mask.insert(Modifier::Fn);
     }
     global.modifiers.store(mask.bits(), Ordering::Relaxed);
 

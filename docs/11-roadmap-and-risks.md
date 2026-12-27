@@ -60,7 +60,7 @@
 
 **Deliverables:**
 - macOS adapter: CGEventTap (Accessibility/Input Monitoring), CGEvent pointer/click with flags cleared, NSPanel overlay, TCC checks/revocation, permissions wizard, notarized app.
-- Linux X11 adapter: XGrabKey key chords (default `Ctrl+Alt+Space`), XTest, overlay, XRandR/display handling, AppImage/deb.
+- Linux X11 adapter: XGrabKey key chords (config default `Fn+Space`, but X11 rejects `Fn`; use the `Ctrl+Alt+Space` fallback), XTest, overlay, XRandR/display handling, AppImage/deb.
 - Wayland spike: portal RemoteDesktop + `heimdall toggle` compositor shortcut; go/no-go; documented limitations; UI adjustments.
 - Multi-monitor calibration on-demand; mixed-DPI handling; display-change disarm.
 - Settings UI complete (chord recorder, modes, thresholds), first-run wizard, practice sandbox, diagnostics panel.
@@ -133,7 +133,7 @@ Likelihood/impact: H/M/L. Status: open/mitigating/closed.
 
 Defaults are chosen in the docs; these can be settled before M1/M2 without architectural change:
 
-1. **Default chord confirmation:** keep `Ctrl+Win` (Windows) as default with `Ctrl+Alt+Space` fallback, and `Ctrl+Alt+Space` as X11 default? Confirm.
+1. **Default chord confirmation:** default is `Fn+Space` (user request), with `Ctrl+Alt+Space` as the OS-visible fallback. Confirm on hardware where `Fn` is not delivered to the OS (most Windows/Linux keyboards).
 2. **Mode default:** toggle (recommended). Do you want hold/push-to-arm as the default instead (closer to a momentary key switch)? Hold has modifier-cleanup complexity; toggle is safer and faster to use.
 3. **Right-click gesture:** off by default in v1 (wink optional). Do you want wink enabled by default after setup passes?
 4. **Overlay look:** reticle ring 24–32 px, dwell arc, minimal HUD chips — any visual direction preferences?

@@ -19,10 +19,10 @@ Hard guarantees:
 A chord is described canonically as an ordered string of modifiers plus an optional non-modifier key:
 
 ```
-modifiers := one or more of: Ctrl, Alt, Shift, Win
+modifiers := one or more of: Ctrl, Alt, Shift, Win, Fn
 key       := optional single non-modifier key (letter, digit, F-key, Space, Tab, punctuation)
-canonical := "Ctrl+Alt+Shift+Win+Key" with modifiers in fixed order, case-insensitive aliases normalised
-examples  := "Ctrl+Win", "Ctrl+Alt+Space", "Ctrl+Shift+F12"
+canonical := "Ctrl+Alt+Shift+Win+Fn+Key" with modifiers in fixed order, case-insensitive aliases normalised
+examples  := "Fn+Space", "Ctrl+Win", "Ctrl+Alt+Space", "Ctrl+Shift+F12"
 ```
 
 Rules:
@@ -37,22 +37,21 @@ Rules:
 
 | Platform | Primary default | Fallback (if primary unavailable) | Notes |
 | --- | --- | --- | --- |
-| Windows 10/11 | `Ctrl+Win` | `Ctrl+Alt+Space` | Win is suppressed on trigger so the Start menu does not open. `Ctrl+Win` alone is unassigned in Windows; thousands of `Win+Ctrl+<key>` shell shortcuts exist, which is why the chord fires on **clean release** (§ 6.1). |
-| macOS 13+ | `Ctrl+Option+Space` | `Ctrl+Option` (modifier-only) | Default avoids collisions with Spotlight/`Cmd+Space`, Mission Control, and the `Cmd` family; user can set a `Cmd` chord if they accept conflicts. |
-| Linux X11 | `Ctrl+Alt+Space` | `Ctrl+Super` (modifier-only, optional) | Key chords are fully grabbable and suppressible via `XGrabKey`. `Ctrl+Super` works via XI2 raw events but cannot be suppressed (the window manager may also react to Super), so it is optional and documented as best-effort. |
+| Windows 10/11 | `Fn+Space` | `Ctrl+Alt+Space` | `Fn` is resolved in keyboard/EC firmware on most keyboards and never reaches Windows, so `Fn+Space` only works where the keyboard/vendor driver exposes `Fn` to the OS; otherwise set the OS-visible `Ctrl+Alt+Space` fallback (or a remapped chord). Chords containing Win still get Win-suppression on trigger. |
+| macOS 13+ | `Fn+Space` | `Ctrl+Option` (modifier-only) | macOS delivers `Fn` to the event tap as the secondary-Fn flag, so `Fn+Space` works without conflicts with Spotlight/`Cmd+Space` or Mission Control. |
+| Linux X11 | `Fn+Space` (config default) | `Ctrl+Alt+Space` | `Fn` is not visible to X11, so the X11 listener rejects chords containing `Fn`; use the OS-visible `Ctrl+Alt+Space` (grabbable/suppressible via `XGrabKey`) or a remapped chord. `Ctrl+Super` works via XI2 raw events but is optional/best-effort. |
 | Linux Wayland | compositor-configured shortcut running `heimdall toggle` | compositor shortcut | Apps cannot reliably grab global chords; see § 7 and [07 § 5](07-platform-integration.md#5-linux-wayland). The in-app hotkey field is hidden/disabled with an explanation. |
 
 **Customisation is a first-class feature:** the settings UI has a "record chord" widget (key capture with canonical display), validation with conflict explanation, and "Reset to default". The config file is the source of truth.
 
 ## 4. Fn key caveat
 
-You asked about `Fn+Win` / `Fn+Ctrl` style chords. On the vast majority of keyboards, **`Fn` is handled inside the keyboard/EC firmware and is never delivered to the OS** — no application can observe it. Even where a vendor exposes it (e.g., a "Fn lock" or a vendor driver event), it is not portable across keyboard brands or OSes.
+The default chord is `Fn+Space`, and `Fn` is a first-class modifier in the chord model. Whether it works depends on how the platform and keyboard deliver `Fn`:
 
-Therefore:
-
-- `Fn` is **not** a supported chord member in Heimdall.
-- Recommended equivalents that *are* OS-visible: `Ctrl+Win`, `Ctrl+Alt+Space`, or modifier-only `Ctrl+Alt` (macOS `Ctrl+Option`).
-- For users who specifically want an Fn-like physical gesture, document (do not implement) the workaround: map an unused Fn-region key through the OS/remapper (PowerToys Keyboard Manager on Windows, Karabiner-Elements on macOS, xremap/keyd on Linux) to emit a custom chord (e.g., `Ctrl+Alt+F13`) and set that chord in Heimdall. This keeps the guarantee that the chord is something the OS delivers and the user chose.
+- **macOS 13+:** `Fn` is delivered to the event tap as the secondary-Fn flag (`kCGEventFlagMaskSecondaryFn`, keycode `0x3F`); `Fn+Space` works out of the box.
+- **Windows 10/11:** on the vast majority of keyboards **`Fn` is handled inside the keyboard/EC firmware and is never delivered to the OS** — no application (including Heimdall's low-level hook) can observe it. `Fn+Space` only works if the keyboard/vendor driver exposes `Fn` as a real key; otherwise configure the OS-visible fallback (`Ctrl+Alt+Space`) or a remapped chord. `Ctrl+Win` remains supported for users who want it (Win suppression + clean release).
+- **Linux X11:** `Fn` is not visible to X11; the X11 listener rejects chords containing `Fn` with an explicit error. Use `Ctrl+Alt+Space` or a remapped chord.
+- **Fn-like gestures via remapping:** map an Fn-region key through keyboard firmware or a remapper (Karabiner-Elements on macOS, xremap/keyd on Linux; vendor software or keyboard firmware on Windows, since PowerToys Keyboard Manager cannot see `Fn` either) to emit an OS-visible chord such as `Ctrl+Alt+F13`, then set that chord in Heimdall. This keeps the guarantee that the chord is something the OS delivers and the user chose.
 
 ## 5. Activation modes
 
@@ -206,7 +205,7 @@ On `Disarming`: cancel intent timers, cancel pending click, mark epoch stale (im
 
 ```toml
 [hotkey]
-chord = ""                     # "" = platform default (Ctrl+Win / Ctrl+Option+Space / Ctrl+Super)
+chord = ""                     # "" = platform default (Fn+Space; fallback Ctrl+Alt+Space / Ctrl+Option)
 secondary_chord = ""           # optional alternate
 mode = "toggle"                # toggle | hold
 cancel_key = "Esc"             # consumed while armed

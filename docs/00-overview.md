@@ -10,7 +10,7 @@ The docs are implementation-ready: each subsystem has defined inputs/outputs, st
 
 Heimdall adds a temporary **gaze session** to the desktop:
 
-1. The user presses the activation chord (default `Ctrl+Win`; fully customizable, with a non-modifier fallback like `Ctrl+Alt+Space`).
+1. The user presses the activation chord (default `Fn+Space`; fully customizable, with the OS-visible fallback `Ctrl+Alt+Space` for keyboards/OSes where `Fn` is not exposed to the OS).
 2. Heimdall opens the camera, waits for a face lock, and begins moving the desktop pointer toward where the user looks.
 3. The user clicks by either **dwelling** on a target (default 700 ms) or performing an **intentional long blink** (default ≥ 450 ms).
 4. The user presses the chord again (or `Esc`) to disarm. The camera closes, the overlay disappears, and no tracking runs.

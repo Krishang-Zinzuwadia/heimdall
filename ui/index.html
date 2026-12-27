@@ -157,7 +157,7 @@
           <div class="grid two">
             <fieldset>
               <legend>Activation</legend>
-              <label>Activation chord <input id="s-chord" type="text" placeholder="Ctrl+Win" /></label>
+              <label>Activation chord <input id="s-chord" type="text" placeholder="Fn+Space" /></label>
               <label>Mode
                 <select id="s-mode">
                   <option value="toggle">Toggle (press to arm, press again to disarm)</option>
@@ -294,8 +294,8 @@
 
         <div class="onb-step" data-step="1">
           <h3>1 · How it works</h3>
-          <p>Heimdall arms a short-lived gaze session when you press a keyboard chord (default <code>Ctrl+Win</code>). While armed, it moves the pointer to where you look and clicks with a dwell or an intentional long blink. Press the chord or <code>Esc</code> to disarm — the camera and all tracking stop immediately.</p>
-          <p class="muted">This Phase 3 build runs every flow with a deterministic scripted vision backend, so you can explore the full UI without a camera. The real camera + ONNX pipeline arrives in Phase 4.</p>
+          <p>Heimdall arms a short-lived gaze session when you press a keyboard chord (default <code>Fn+Space</code>). While armed, it moves the pointer to where you look and clicks with a dwell or an intentional long blink. Press the chord or <code>Esc</code> to disarm — the camera and all tracking stop immediately.</p>
+          <p class="muted">This build runs every flow with a deterministic scripted vision backend, so you can explore the full UI without a camera. On keyboards/OSes where <code>Fn</code> is not visible to the OS, set the fallback chord (e.g. <code>Ctrl+Alt+Space</code>) in Settings. Live camera + ONNX wiring remains on the Phase 5 hardware checklist.</p>
           <div class="row"><button class="primary" id="onb-next-1">Continue</button></div>
         </div>
 
