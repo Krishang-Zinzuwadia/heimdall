@@ -629,6 +629,44 @@ fn create_overlay_window(app: &mut tauri::App) -> Result<(), Box<dyn std::error:
     Ok(())
 }
 
+/// Creates the small always-on-top status pill (bottom-right of the primary
+/// display). It is click-through, excluded from capture, and always visible so
+/// the user can tell at a glance whether Heimdall is armed/active.
+fn create_indicator_window(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
+    let width = 248.0_f64;
+    let height = 44.0_f64;
+    let mut x = 32.0_f64;
+    let mut y = 32.0_f64;
+    if let Ok(Some(monitor)) = app.primary_monitor() {
+        let scale = monitor.scale_factor();
+        let size = monitor.size();
+        let pos = monitor.position();
+        let logical_w = size.width as f64 / scale;
+        let logical_h = size.height as f64 / scale;
+        x = pos.x as f64 / scale + logical_w - width - 18.0;
+        y = pos.y as f64 / scale + logical_h - height - 64.0;
+    }
+    let indicator = tauri::WebviewWindowBuilder::new(
+        app,
+        "indicator",
+        tauri::WebviewUrl::App("indicator.html".into()),
+    )
+    .title("Heimdall Status")
+    .inner_size(width, height)
+    .position(x, y)
+    .transparent(true)
+    .decorations(false)
+    .always_on_top(true)
+    .skip_taskbar(true)
+    .focused(false)
+    .resizable(false)
+    .visible(true)
+    .build()?;
+    let _ = indicator.set_ignore_cursor_events(true);
+    let _ = overlay::apply_overlay_glue(&indicator);
+    Ok(())
+}
+
 fn build_tray(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     let arm = MenuItem::with_id(app, "arm", "Arm demo session", true, None::<&str>)?;
     let stop = MenuItem::with_id(app, "stop", "Stop session", true, None::<&str>)?;
@@ -693,6 +731,7 @@ pub fn run() {
             let state = build_state()?;
             app.manage(state);
             create_overlay_window(app)?;
+            create_indicator_window(app)?;
             build_tray(app)?;
             if let Some(window) = app.get_webview_window("main") {
                 let _ = window.show();

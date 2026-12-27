@@ -93,11 +93,33 @@ pub fn recalibrate(app: &AppHandle) {
     spawn_demo(app.clone(), DemoMode::Session);
 }
 
-/// Emits one controller event to the UI and syncs overlay visibility.
+/// Emits one controller event to the UI and syncs overlay visibility and the
+/// tray tooltip. The always-on-top indicator window updates itself from the
+/// same broadcast event stream.
 pub fn emit_controller_event(app: &AppHandle, event: &ControllerEvent) {
     let _ = app.emit("heimdall://event", event);
     if let ControllerEvent::StateChanged { state, .. } = event {
         sync_overlay(app, *state);
+        sync_tray_tooltip(app, *state);
+    }
+}
+
+fn state_label(state: SessionState) -> &'static str {
+    match state {
+        SessionState::Disarmed => "Off",
+        SessionState::Arming => "Arming",
+        SessionState::Calibrating => "Calibrating",
+        SessionState::Tracking => "Active",
+        SessionState::Paused => "Paused",
+        SessionState::Disarming => "Stopping",
+        SessionState::Fault => "Fault",
+    }
+}
+
+fn sync_tray_tooltip(app: &AppHandle, state: SessionState) {
+    if let Some(tray) = app.tray_by_id("heimdall-tray") {
+        let tip = format!("Heimdall — {}", state_label(state));
+        let _ = tray.set_tooltip(Some(tip));
     }
 }
 

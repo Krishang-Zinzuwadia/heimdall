@@ -42,6 +42,26 @@ In the desktop app, press **Start demo session**. Watch:
 The tray icon offers Arm demo session, Stop session, Recalibrate, Settings,
 and Quit.
 
+## On-screen status indicator
+
+- A small always-on-top **status pill** sits in the bottom-right corner of the
+  primary display and is always visible, so you can tell at a glance whether
+  Heimdall is armed:
+  - `HEIMDALL · OFF` — grey dot; disarmed, camera closed, nothing tracked.
+  - `HEIMDALL · ARMING` / `CALIBRATING` — amber, pulsing.
+  - `HEIMDALL · ACTIVE` — green, pulsing (eyes are being tracked).
+  - `HEIMDALL · PAUSED` — blue (face lost; resumes automatically).
+  - `HEIMDALL · FAULT` — red (session stopped; check Diagnostics).
+  - State changes and clicks flash briefly with a label (`eyes active`,
+    `long blink click`, `face lost`, `blink ignored`, …).
+  - The pill is click-through, never steals focus, and is excluded from screen
+    capture where supported (`WDA_EXCLUDEFROMCAPTURE` on Windows).
+- While a session is armed, the overlay adds a thin **colored frame** around the
+  screen (green while tracking, blue when paused, amber while calibrating)
+  together with the reticle, dwell ring, click pulse, and calibration dots.
+- The tray icon tooltip (`Heimdall — Off / Active / Paused / …`) and the main
+  window header pill mirror the same state.
+
 ## Activation
 
 | Platform | Default chord | Fallback | Notes |

@@ -16,6 +16,27 @@ body {
   pointer-events: none;
 }
 
+/* Thin colored frame around the screen while a session is armed. */
+#frame {
+  position: absolute;
+  inset: 8px;
+  border-radius: 16px;
+  border: 2px solid rgba(79, 209, 139, 0.4);
+  box-shadow: inset 0 0 46px rgba(79, 209, 139, 0.1);
+  transition: border-color 0.25s ease, box-shadow 0.25s ease;
+  pointer-events: none;
+}
+
+#frame.paused {
+  border-color: rgba(159, 183, 216, 0.48);
+  box-shadow: inset 0 0 46px rgba(159, 183, 216, 0.1);
+}
+
+#frame.calibrating {
+  border-color: rgba(240, 178, 74, 0.48);
+  box-shadow: inset 0 0 46px rgba(240, 178, 74, 0.1);
+}
+
 .hidden {
   display: none !important;
 }

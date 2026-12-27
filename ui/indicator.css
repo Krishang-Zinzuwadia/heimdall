@@ -1,0 +1,123 @@
+html,
+body {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  background: transparent;
+  overflow: hidden;
+  font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
+  user-select: none;
+}
+
+body {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+#pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 14px 7px 10px;
+  border-radius: 999px;
+  background: rgba(10, 15, 24, 0.9);
+  border: 1px solid rgba(139, 155, 180, 0.35);
+  color: #8b9bb4;
+  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.42);
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  white-space: nowrap;
+  transition: border-color 0.2s ease, color 0.2s ease, box-shadow 0.2s ease;
+}
+
+#pill[data-state="active"] {
+  color: #4fd18b;
+  border-color: rgba(79, 209, 139, 0.8);
+  box-shadow: 0 0 18px rgba(79, 209, 139, 0.35), 0 8px 20px rgba(0, 0, 0, 0.42);
+}
+
+#pill[data-state="busy"] {
+  color: #f0b24a;
+  border-color: rgba(240, 178, 74, 0.75);
+}
+
+#pill[data-state="paused"] {
+  color: #9fb7d8;
+  border-color: rgba(159, 183, 216, 0.75);
+}
+
+#pill[data-state="fault"] {
+  color: #ff6b6b;
+  border-color: rgba(255, 107, 107, 0.85);
+}
+
+.dot {
+  position: relative;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: #55637a;
+  box-shadow: 0 0 0 2px rgba(0, 0, 0, 0.35);
+}
+
+#pill[data-state="active"] .dot {
+  background: #4fd18b;
+}
+
+#pill[data-state="busy"] .dot {
+  background: #f0b24a;
+}
+
+#pill[data-state="paused"] .dot {
+  background: #9fb7d8;
+}
+
+#pill[data-state="fault"] .dot {
+  background: #ff6b6b;
+}
+
+.pulse {
+  position: absolute;
+  inset: -2px;
+  border-radius: 50%;
+  border: 2px solid currentColor;
+  opacity: 0;
+}
+
+#pill[data-state="active"] .pulse {
+  animation: ping 1.4s ease-out infinite;
+}
+
+#pill[data-state="busy"] .pulse {
+  animation: ping 1.8s ease-out infinite;
+}
+
+#pill[data-state="paused"] .pulse {
+  animation: ping 2.6s ease-out infinite;
+}
+
+@keyframes ping {
+  0% {
+    opacity: 0.85;
+    transform: scale(0.7);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(2.4);
+  }
+}
+
+#pill.flash {
+  box-shadow: 0 0 26px rgba(79, 209, 139, 0.85), 0 8px 20px rgba(0, 0, 0, 0.42);
+}
+
+#detail {
+  font-weight: 600;
+  letter-spacing: 0;
+  color: #e8eef8;
+  opacity: 0.85;
+  font-size: 11px;
+}
