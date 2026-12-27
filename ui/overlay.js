@@ -37,7 +37,10 @@ function showChip(text, ms = 1600) {
 }
 
 function hideAll() {
-  ["reticle", "dwell", "click-pulse", "cal-target"].forEach((id) => $(id).classList.add("hidden"));
+  ["reticle", "dwell", "click-pulse", "cal-target", "frame"].forEach((id) =>
+    $(id).classList.add("hidden")
+  );
+  $("frame").classList.remove("paused", "calibrating");
   dwellActive = false;
   const arc = $("dwell-arc");
   arc.style.strokeDasharray = `${DWELL_CIRCUMFERENCE}`;
@@ -54,13 +57,20 @@ function handleEvent(variant, d) {
   switch (variant) {
     case "StateChanged": {
       hideAll();
-      if (d.state === "paused") {
-        showChip("Looking for your face…", 4000);
-      } else if (d.state === "calibrating") {
-        showChip("Calibration — follow the dot", 2600);
-      } else if (d.state === "tracking") {
+      const frame = $("frame");
+      const st = String(d.state ?? "").toLowerCase();
+      if (st === "tracking") {
+        frame.classList.remove("hidden");
         showChip("Eyes active — demo session", 1300);
-      } else if (d.state === "fault") {
+      } else if (st === "paused") {
+        frame.classList.remove("hidden");
+        frame.classList.add("paused");
+        showChip("Looking for your face…", 4000);
+      } else if (st === "calibrating") {
+        frame.classList.remove("hidden");
+        frame.classList.add("calibrating");
+        showChip("Calibration — follow the dot", 2600);
+      } else if (st === "fault") {
         showChip("Tracking fault — session stopped", 2600);
       }
       break;

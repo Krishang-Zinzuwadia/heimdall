@@ -2,6 +2,6 @@
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
   "description": "Default permissions for Heimdall windows",
-  "windows": ["main", "overlay"],
+  "windows": ["main", "overlay", "indicator"],
   "permissions": ["core:default"]
 }
