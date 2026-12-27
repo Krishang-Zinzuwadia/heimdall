@@ -1,0 +1,14 @@
+/target
+**/*.rs.bk
+node_modules/
+dist/
+*.log
+.env
+.DS_Store
+Thumbs.db
+
+# Local artifacts and recordings
+/models/*.onnx
+/fixtures/recordings/
+*.enc
+/recordings/
