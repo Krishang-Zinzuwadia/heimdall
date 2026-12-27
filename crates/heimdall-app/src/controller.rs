@@ -1,0 +1,981 @@
+//! Controller orchestration: executes activation-FSM effects, gates frames by
+//! epoch, runs vision → tracker → intent → injector, and handles disarm
+//! ordering (`docs/01-architecture.md` §5–7, `docs/05-activation-and-hotkeys.md`).
+
+use crate::blink_setup::{BlinkSetup, BlinkSetupEvent, BlinkSetupParams};
+use crate::calibration_flow::{
+    CalibrationEvent, CalibrationFlow, CalibrationOutcome, CalibrationParams, CalibrationPhase,
+};
+use crate::profile_store::{IntentProfile, ProfileStore, StoreError};
+use heimdall_config::{Config, HotkeyMode, Paths};
+use heimdall_core::calibration::{
+    compute_layout_fingerprint, CalibrationProfile, FingerprintDisplay, FingerprintInputs,
+    ScreenMapping, ValidationStatus, FEATURE_VERSION, PROFILE_SCHEMA_VERSION,
+};
+use heimdall_core::chord::ModifierMask;
+use heimdall_core::chord_detector::ChordAction;
+use heimdall_core::intent::{
+    ClickButton, GestureKind, GuardDenial, IntentEngine, IntentEvent, IntentGuards, IntentState,
+    IntentTick,
+};
+use heimdall_core::session::{
+    ActivationEffect, ActivationEvent, ActivationFsm, ArmSource, DisarmReason, SessionEpoch,
+    SessionState, Transition,
+};
+use heimdall_core::tracker::{
+    DisplayRect, MousePreemption, Point, PointerTarget, Tracker, TrackerSample,
+};
+use heimdall_platform::{DisplayInfo, DisplayProvider, ForegroundMonitor, PointerBackend};
+use heimdall_vision::{Frame, FrameSource, VisionOutput, VisionProcessor};
+use serde::{Deserialize, Serialize};
+use thiserror::Error;
+
+#[derive(Debug, Error)]
+pub enum ControllerError {
+    #[error("profile store error: {0}")]
+    Store(#[from] StoreError),
+    #[error("no displays available")]
+    NoDisplays,
+}
+
+/// Controller construction options.
+#[derive(Debug, Clone)]
+pub struct ControllerOptions {
+    pub config: Config,
+    pub paths: Paths,
+    pub model_id: String,
+    pub model_version: String,
+    pub camera_name: String,
+    pub camera_id: String,
+    pub pixels_per_degree: f32,
+    /// When false, a `Warn` calibration waits for explicit acceptance.
+    pub accept_degraded_calibration: bool,
+}
+
+impl ControllerOptions {
+    pub fn new(config: Config, paths: Paths) -> Self {
+        Self {
+            config,
+            paths,
+            model_id: "auto".into(),
+            model_version: "0".into(),
+            camera_name: "camera".into(),
+            camera_id: "default".into(),
+            pixels_per_degree: heimdall_config::REFERENCE_PIXELS_PER_DEGREE,
+            accept_degraded_calibration: false,
+        }
+    }
+}
+
+/// Runtime dependencies injected into the controller.
+pub struct ControllerDeps {
+    pub vision: Box<dyn VisionProcessor>,
+    pub pointer: Box<dyn PointerBackend>,
+    pub displays: Box<dyn DisplayProvider>,
+    pub foreground: Box<dyn ForegroundMonitor>,
+    pub camera: Box<dyn FrameSource>,
+    pub store: ProfileStore,
+}
+
+/// Observable controller events (for CLI logs, tests, and the desktop UI).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum ControllerEvent {
+    StateChanged { state: SessionState, epoch: SessionEpoch, ts_ms: u64, reason: Option<String> },
+    PointerMoved { target: PointerTarget, ts_ms: u64 },
+    Click { button: ClickButton, gesture: GestureKind, x: f32, y: f32, display_id: u32, ts_ms: u64 },
+    ClickSuppressed { gesture: GestureKind, reason: GuardDenial, ts_ms: u64 },
+    Intent(IntentEvent),
+    Calibration(CalibrationEvent),
+    CalibrationCompleted { status: ValidationStatus, median_deg: f32, p90_deg: f32, ts_ms: u64 },
+    BlinkSetup(BlinkSetupEvent),
+    FaceLost { ts_ms: u64 },
+    FaceReacquired { ts_ms: u64 },
+    MouseOverride { active: bool, ts_ms: u64 },
+    QualityHint { hint: String, ts_ms: u64 },
+    Error { message: String, ts_ms: u64 },
+    Log { message: String, ts_ms: u64 },
+}
+
+/// Orchestrates the whole gaze session.
+pub struct Controller {
+    options: ControllerOptions,
+    fsm: ActivationFsm,
+    tracker: Tracker,
+    intent: IntentEngine,
+    store: ProfileStore,
+    vision: Box<dyn VisionProcessor>,
+    pointer: Box<dyn PointerBackend>,
+    foreground: Box<dyn ForegroundMonitor>,
+    camera: Box<dyn FrameSource>,
+    display_list: Vec<DisplayInfo>,
+    active_display: DisplayInfo,
+    calibration: Option<CalibrationProfile>,
+    calibration_valid: bool,
+    calibration_flow: Option<CalibrationFlow>,
+    pending_calibration: Option<CalibrationOutcome>,
+    intent_profile: Option<IntentProfile>,
+    blink_setup: Option<BlinkSetup>,
+    profile_fingerprint: String,
+    physical_chord_mask: ModifierMask,
+    foreground_changed: bool,
+    last_pointer_sent: Option<(f32, f32)>,
+    last_quality_hint_ms: Option<u64>,
+    clicks_injected: u32,
+    frames_processed: u64,
+}
+
+impl Controller {
+    /// Builds a controller: loads the blink profile and current calibration,
+    /// validates the calibration fingerprint against the current display layout.
+    pub fn new(options: ControllerOptions, deps: ControllerDeps) -> Result<Self, ControllerError> {
+        let timing = options.config.activation_timing();
+        let fsm = ActivationFsm::new(timing);
+        let tracker = Tracker::new(options.config.tracker_config(options.pixels_per_degree));
+
+        let mut display_list = deps.displays.displays().unwrap_or_default();
+        if display_list.is_empty() {
+            display_list.push(DisplayInfo {
+                id: 0,
+                name: "fallback-display".into(),
+                rect: DisplayRect { id: 0, x: 0.0, y: 0.0, w: 1920.0, h: 1080.0 },
+                scale: 1.0,
+            });
+        }
+        let active_display = display_list[0].clone();
+        let profile_fingerprint =
+            compute_layout_fingerprint(&Self::fingerprint_inputs(&display_list, &options));
+
+        let intent_profile = deps.store.load_intent().ok().flatten();
+        let wink_enabled = intent_profile.as_ref().map(|p| p.wink_passed).unwrap_or(false);
+        let mut intent_cfg = options.config.intent_config(options.pixels_per_degree, wink_enabled);
+        if let Some(profile) = &intent_profile {
+            intent_cfg.thresholds = profile.thresholds;
+        }
+        let intent = IntentEngine::new(intent_cfg);
+
+        let (calibration, calibration_valid) = match deps.store.load_calibration() {
+            Ok(Some(profile)) => {
+                let valid = profile.layout_fingerprint == profile_fingerprint
+                    && matches!(
+                        profile.status,
+                        heimdall_core::calibration::ProfileStatus::Valid
+                            | heimdall_core::calibration::ProfileStatus::Degraded
+                    );
+                (Some(profile), valid)
+            }
+            _ => (None, false),
+        };
+
+        Ok(Self {
+            options,
+            fsm,
+            tracker,
+            intent,
+            store: deps.store,
+            vision: deps.vision,
+            pointer: deps.pointer,
+            foreground: deps.foreground,
+            camera: deps.camera,
+            display_list,
+            active_display,
+            calibration,
+            calibration_valid,
+            calibration_flow: None,
+            pending_calibration: None,
+            intent_profile,
+            blink_setup: None,
+            profile_fingerprint,
+            physical_chord_mask: ModifierMask::empty(),
+            foreground_changed: false,
+            last_pointer_sent: None,
+            last_quality_hint_ms: None,
+            clicks_injected: 0,
+            frames_processed: 0,
+        })
+    }
+
+    // --- accessors --------------------------------------------------------
+
+    pub fn state(&self) -> SessionState {
+        self.fsm.state()
+    }
+
+    pub fn epoch(&self) -> SessionEpoch {
+        self.fsm.epoch()
+    }
+
+    pub fn fsm(&self) -> &ActivationFsm {
+        &self.fsm
+    }
+
+    pub fn config(&self) -> &Config {
+        &self.options.config
+    }
+
+    pub fn options(&self) -> &ControllerOptions {
+        &self.options
+    }
+
+    pub fn calibration(&self) -> Option<&CalibrationProfile> {
+        self.calibration.as_ref()
+    }
+
+    pub fn calibration_valid(&self) -> bool {
+        self.calibration_valid
+    }
+
+    pub fn calibration_phase(&self) -> Option<CalibrationPhase> {
+        self.calibration_flow.as_ref().map(|flow| flow.phase())
+    }
+
+    pub fn calibration_target(&self) -> Option<(f32, f32)> {
+        self.calibration_flow.as_ref().and_then(|flow| flow.current_target())
+    }
+
+    pub fn calibration_target_px(&self) -> Option<(f32, f32)> {
+        self.calibration_flow.as_ref().and_then(|flow| flow.current_target_px())
+    }
+
+    pub fn has_pending_calibration(&self) -> bool {
+        self.pending_calibration.is_some()
+    }
+
+    pub fn intent_state(&self) -> IntentState {
+        self.intent.state()
+    }
+
+    pub fn intent_profile(&self) -> Option<&IntentProfile> {
+        self.intent_profile.as_ref()
+    }
+
+    pub fn active_display(&self) -> &DisplayInfo {
+        &self.active_display
+    }
+
+    pub fn displays(&self) -> &[DisplayInfo] {
+        &self.display_list
+    }
+
+    pub fn profile_fingerprint(&self) -> &str {
+        &self.profile_fingerprint
+    }
+
+    pub fn clicks_injected(&self) -> u32 {
+        self.clicks_injected
+    }
+
+    pub fn frames_processed(&self) -> u64 {
+        self.frames_processed
+    }
+
+    pub fn pointer_backend(&self) -> &dyn PointerBackend {
+        self.pointer.as_ref()
+    }
+
+    pub fn store(&self) -> &ProfileStore {
+        &self.store
+    }
+
+    pub fn vision_name(&self) -> String {
+        self.vision.name()
+    }
+
+    pub fn physical_chord_mask(&self) -> ModifierMask {
+        self.physical_chord_mask
+    }
+
+    fn fingerprint_inputs(
+        displays: &[DisplayInfo],
+        options: &ControllerOptions,
+    ) -> FingerprintInputs {
+        FingerprintInputs {
+            displays: displays
+                .iter()
+                .map(|d| FingerprintDisplay {
+                    id: d.id.to_string(),
+                    name: d.name.clone(),
+                    width: d.rect.w.round().max(1.0) as u32,
+                    height: d.rect.h.round().max(1.0) as u32,
+                    scale_millis: (d.scale * 1000.0).round() as u32,
+                    x: d.rect.x.round() as i32,
+                    y: d.rect.y.round() as i32,
+                })
+                .collect(),
+            camera_id: options.camera_id.clone(),
+            model_id: options.model_id.clone(),
+            model_version: options.model_version.clone(),
+            feature_version: FEATURE_VERSION,
+            schema_version: PROFILE_SCHEMA_VERSION,
+        }
+    }
+
+    fn chord_modifiers_physically_down(&self) -> bool {
+        // Hold mode relies on the listener suppressing chord key events so the
+        // OS sees a clean modifier state; toggle mode uses the physical mask.
+        if self.options.config.hotkey.mode == HotkeyMode::Hold {
+            return false;
+        }
+        let chord_mask = self.options.config.effective_chord().modifier_mask();
+        self.physical_chord_mask.bits() & chord_mask.bits() != 0
+    }
+
+    // --- public input methods --------------------------------------------
+
+    /// Feeds an activation event into the FSM and executes resulting effects.
+    pub fn handle_activation(
+        &mut self,
+        event: ActivationEvent,
+        now_ms: u64,
+    ) -> Vec<ControllerEvent> {
+        let mut events = Vec::new();
+        self.process_fsm_event(event, now_ms, &mut events);
+        events
+    }
+
+    /// Updates the physical chord-modifier mask (from the hotkey listener or sim).
+    pub fn set_physical_modifiers(
+        &mut self,
+        mask: ModifierMask,
+        now_ms: u64,
+    ) -> Vec<ControllerEvent> {
+        self.physical_chord_mask = mask;
+        let down = self.chord_modifiers_physically_down();
+        let mut events = Vec::new();
+        self.process_fsm_event(ActivationEvent::ChordKeysChanged { down }, now_ms, &mut events);
+        events
+    }
+
+    /// Routes a [`ChordAction`] from the chord listener.
+    pub fn handle_chord_action(
+        &mut self,
+        action: ChordAction,
+        now_ms: u64,
+    ) -> Vec<ControllerEvent> {
+        let mut events = Vec::new();
+        match action {
+            ChordAction::PhysicalModifiersChanged(mask) => {
+                self.physical_chord_mask = mask;
+                let down = self.chord_modifiers_physically_down();
+                self.process_fsm_event(
+                    ActivationEvent::ChordKeysChanged { down },
+                    now_ms,
+                    &mut events,
+                );
+            }
+            ChordAction::Toggle => {
+                let down = self.chord_modifiers_physically_down();
+                self.process_fsm_event(
+                    ActivationEvent::ArmRequested {
+                        source: ArmSource::Chord,
+                        chord_keys_down: down,
+                    },
+                    now_ms,
+                    &mut events,
+                );
+            }
+            ChordAction::HoldEngaged => {
+                if self.fsm.state() == SessionState::Disarmed {
+                    self.process_fsm_event(
+                        ActivationEvent::ArmRequested {
+                            source: ArmSource::Chord,
+                            chord_keys_down: false,
+                        },
+                        now_ms,
+                        &mut events,
+                    );
+                }
+            }
+            ChordAction::HoldReleased => {
+                if self.fsm.state().is_armed() {
+                    self.process_fsm_event(
+                        ActivationEvent::DisarmRequested { reason: DisarmReason::HoldReleased },
+                        now_ms,
+                        &mut events,
+                    );
+                }
+            }
+            ChordAction::CancelKey => {
+                if self.fsm.state().is_armed() {
+                    self.process_fsm_event(
+                        ActivationEvent::DisarmRequested { reason: DisarmReason::CancelKey },
+                        now_ms,
+                        &mut events,
+                    );
+                }
+            }
+        }
+        events
+    }
+
+    /// Polls timers and the foreground monitor; advances the activation FSM.
+    pub fn tick(&mut self, now_ms: u64) -> Vec<ControllerEvent> {
+        let mut events = Vec::new();
+        if self.fsm.state().is_armed() && self.foreground.poll_foreground_changed() {
+            self.foreground_changed = true;
+        }
+        let transition = self.fsm.advance(now_ms);
+        self.apply_transition(transition, now_ms, &mut events);
+        events
+    }
+
+    /// Marks a foreground change for the next intent tick (tests/tray hooks).
+    pub fn set_foreground_changed(&mut self) {
+        self.foreground_changed = true;
+    }
+
+    /// Handles physical mouse movement during tracking (mouse preemption).
+    pub fn on_physical_mouse_moved(&mut self, moved_px: f32, now_ms: u64) -> Vec<ControllerEvent> {
+        let mut events = Vec::new();
+        if self.fsm.state() != SessionState::Tracking {
+            return events;
+        }
+        match self.tracker.on_physical_mouse_activity(now_ms, moved_px) {
+            MousePreemption::Ignore => {}
+            MousePreemption::Suspend => {
+                events.push(ControllerEvent::MouseOverride { active: true, ts_ms: now_ms });
+            }
+            MousePreemption::Disarm => {
+                events.push(ControllerEvent::MouseOverride { active: true, ts_ms: now_ms });
+                self.process_fsm_event(
+                    ActivationEvent::DisarmRequested { reason: DisarmReason::MouseOverride },
+                    now_ms,
+                    &mut events,
+                );
+            }
+        }
+        events
+    }
+
+    /// Feeds one captured frame through vision, tracker, intent, and injection.
+    pub fn process_frame(&mut self, frame: Frame) -> Vec<ControllerEvent> {
+        let mut events = Vec::new();
+        let now_ms = frame.ts_ms;
+        self.frames_processed = self.frames_processed.saturating_add(1);
+
+        if !matches!(
+            self.fsm.state(),
+            SessionState::Arming
+                | SessionState::Calibrating
+                | SessionState::Tracking
+                | SessionState::Paused
+        ) {
+            return events;
+        }
+        if frame.epoch != self.fsm.epoch() {
+            return events;
+        }
+
+        let out = match self.vision.process(&frame) {
+            Ok(out) => out,
+            Err(err) => {
+                self.process_fsm_event(
+                    ActivationEvent::CameraFailed { message: format!("vision error: {err}") },
+                    now_ms,
+                    &mut events,
+                );
+                return events;
+            }
+        };
+        if out.epoch != self.fsm.epoch() {
+            return events;
+        }
+
+        match self.fsm.state() {
+            SessionState::Arming => {
+                if out.face_present {
+                    self.process_fsm_event(
+                        ActivationEvent::FaceLocked { calibration_valid: self.calibration_valid },
+                        now_ms,
+                        &mut events,
+                    );
+                }
+                return events;
+            }
+            SessionState::Calibrating => {
+                self.calibration_flow_update(&out, now_ms, &mut events);
+                return events;
+            }
+            _ => {}
+        }
+
+        if self.fsm.state() == SessionState::Paused {
+            if out.face_present {
+                self.process_fsm_event(ActivationEvent::FaceReacquired, now_ms, &mut events);
+                events.push(ControllerEvent::FaceReacquired { ts_ms: now_ms });
+                self.tracker.reset();
+                self.intent.reset();
+            } else {
+                return events;
+            }
+        }
+        if self.fsm.state() == SessionState::Tracking && !out.face_present {
+            self.process_fsm_event(ActivationEvent::FaceLost, now_ms, &mut events);
+            events.push(ControllerEvent::FaceLost { ts_ms: now_ms });
+            return events;
+        }
+        if self.fsm.state() != SessionState::Tracking {
+            return events;
+        }
+        let epoch = self.fsm.epoch();
+        if out.epoch != epoch {
+            return events;
+        }
+
+        if let Some(hint) = out.quality.hint() {
+            let due = self
+                .last_quality_hint_ms
+                .map(|last| now_ms.saturating_sub(last) >= 1000)
+                .unwrap_or(true);
+            if due {
+                self.last_quality_hint_ms = Some(now_ms);
+                events.push(ControllerEvent::QualityHint { hint: hint.to_string(), ts_ms: now_ms });
+            }
+        }
+
+        let eyes_open = !out.quality.eyes_closed;
+        let predicted = if eyes_open {
+            out.sample.as_ref().and_then(|sample| self.predict_screen(&sample.features))
+        } else {
+            None
+        };
+        let tracker_sample = TrackerSample {
+            epoch,
+            ts_ms: now_ms,
+            display: self.active_display.rect,
+            position: predicted,
+            confidence: out.sample.as_ref().map(|s| s.confidence).unwrap_or(0.0),
+            eyes_open,
+            quality_ok: out.quality.is_ok(),
+        };
+        let target = self.tracker.update(&tracker_sample);
+
+        if let Some(target) = &target {
+            if target.epoch == epoch {
+                let changed = self
+                    .last_pointer_sent
+                    .map(|(x, y)| (x - target.x).abs() > 0.5 || (y - target.y).abs() > 0.5)
+                    .unwrap_or(true);
+                if changed {
+                    if let Err(err) = self.pointer.move_pointer(target.x, target.y) {
+                        self.process_fsm_event(
+                            ActivationEvent::InjectorFailed {
+                                message: format!("pointer move failed: {err}"),
+                            },
+                            now_ms,
+                            &mut events,
+                        );
+                        return events;
+                    }
+                    self.last_pointer_sent = Some((target.x, target.y));
+                    events.push(ControllerEvent::PointerMoved {
+                        target: target.clone(),
+                        ts_ms: now_ms,
+                    });
+                }
+            }
+        }
+
+        let guards = IntentGuards {
+            session_tracking: self.fsm.state() == SessionState::Tracking,
+            chord_modifiers_up: !self.chord_modifiers_physically_down(),
+            arm_grace_elapsed: self.fsm.arm_grace_elapsed(now_ms),
+            foreground_changed: self.foreground_changed,
+        };
+        let tick = IntentTick {
+            epoch,
+            ts_ms: now_ms,
+            pointer: target,
+            left_score: out.blink.left,
+            right_score: out.blink.right,
+            blink_observed: out.face_present && out.blink.observed(),
+            guards,
+        };
+        let intent_events = self.intent.update(tick);
+        self.foreground_changed = false;
+
+        for intent_event in intent_events {
+            match intent_event {
+                IntentEvent::ClickIntent {
+                    epoch: click_epoch,
+                    button,
+                    gesture,
+                    target: click_target,
+                    ts_ms,
+                } => {
+                    let permit = self.fsm.injection_permit(
+                        now_ms,
+                        click_epoch,
+                        self.chord_modifiers_physically_down(),
+                    );
+                    if permit.allowed()
+                        && self.fsm.state() == SessionState::Tracking
+                        && self.fsm.epoch() == click_epoch
+                    {
+                        if let Err(err) = self.pointer.move_pointer(click_target.x, click_target.y)
+                        {
+                            self.process_fsm_event(
+                                ActivationEvent::InjectorFailed {
+                                    message: format!("click move failed: {err}"),
+                                },
+                                now_ms,
+                                &mut events,
+                            );
+                            return events;
+                        }
+                        match self.pointer.click(button) {
+                            Ok(()) => {
+                                self.last_pointer_sent = Some((click_target.x, click_target.y));
+                                self.clicks_injected = self.clicks_injected.saturating_add(1);
+                                events.push(ControllerEvent::Click {
+                                    button,
+                                    gesture,
+                                    x: click_target.x,
+                                    y: click_target.y,
+                                    display_id: click_target.display_id,
+                                    ts_ms,
+                                });
+                            }
+                            Err(err) => {
+                                self.process_fsm_event(
+                                    ActivationEvent::InjectorFailed {
+                                        message: format!("click injection failed: {err}"),
+                                    },
+                                    now_ms,
+                                    &mut events,
+                                );
+                                return events;
+                            }
+                        }
+                    } else {
+                        let reason = match permit.denial() {
+                            Some(heimdall_core::session::PermitDenial::NotTracking) => {
+                                GuardDenial::NotTracking
+                            }
+                            Some(heimdall_core::session::PermitDenial::EpochMismatch) => {
+                                GuardDenial::NotTracking
+                            }
+                            Some(heimdall_core::session::PermitDenial::GracePeriod) => {
+                                GuardDenial::ArmGrace
+                            }
+                            Some(heimdall_core::session::PermitDenial::ChordModifiersDown) => {
+                                GuardDenial::ChordModifiersDown
+                            }
+                            None => GuardDenial::NotTracking,
+                        };
+                        events.push(ControllerEvent::ClickSuppressed { gesture, reason, ts_ms });
+                    }
+                }
+                IntentEvent::ClickSuppressed { gesture, reason, ts_ms, .. } => {
+                    events.push(ControllerEvent::ClickSuppressed { gesture, reason, ts_ms });
+                }
+                IntentEvent::PointerFreeze { frozen, .. } => {
+                    if frozen {
+                        self.tracker.on_blink_start();
+                    } else {
+                        self.tracker.on_blink_end(now_ms);
+                    }
+                    events.push(ControllerEvent::Intent(intent_event));
+                }
+                other => events.push(ControllerEvent::Intent(other)),
+            }
+        }
+
+        events
+    }
+
+    /// Accepts or rejects a pending degraded (Warn) calibration.
+    pub fn accept_pending_calibration(
+        &mut self,
+        accept: bool,
+        now_ms: u64,
+    ) -> Vec<ControllerEvent> {
+        let mut events = Vec::new();
+        let Some(outcome) = self.pending_calibration.take() else {
+            return events;
+        };
+        if accept {
+            if let Err(err) = self.store.save_calibration(&outcome.profile) {
+                events.push(ControllerEvent::Error {
+                    message: format!("failed to save calibration: {err}"),
+                    ts_ms: now_ms,
+                });
+                self.process_fsm_event(ActivationEvent::CalibrationAborted, now_ms, &mut events);
+                return events;
+            }
+            self.calibration = Some(outcome.profile.clone());
+            self.calibration_valid = true;
+            events.push(ControllerEvent::CalibrationCompleted {
+                status: outcome.validation.status,
+                median_deg: outcome.validation.median_deg,
+                p90_deg: outcome.validation.p90_deg,
+                ts_ms: now_ms,
+            });
+            self.process_fsm_event(
+                ActivationEvent::CalibrationCompleted { accepted: true },
+                now_ms,
+                &mut events,
+            );
+        } else {
+            self.process_fsm_event(ActivationEvent::CalibrationAborted, now_ms, &mut events);
+        }
+        events
+    }
+
+    // --- blink setup -------------------------------------------------------
+
+    pub fn start_blink_setup(
+        &mut self,
+        ts_ms: u64,
+        params: BlinkSetupParams,
+    ) -> Vec<ControllerEvent> {
+        let mut setup = BlinkSetup::new(params);
+        let events = setup.start(ts_ms);
+        self.blink_setup = Some(setup);
+        events.into_iter().map(ControllerEvent::BlinkSetup).collect()
+    }
+
+    pub fn abort_blink_setup(&mut self) {
+        if let Some(setup) = self.blink_setup.as_mut() {
+            setup.abort();
+        }
+        self.blink_setup = None;
+    }
+
+    pub fn blink_setup_phase(&self) -> Option<crate::blink_setup::BlinkSetupPhase> {
+        self.blink_setup.as_ref().map(|s| s.phase())
+    }
+
+    pub fn update_blink_setup(
+        &mut self,
+        ts_ms: u64,
+        left_score: Option<f32>,
+        right_score: Option<f32>,
+        observed: bool,
+    ) -> Vec<ControllerEvent> {
+        let Some(mut setup) = self.blink_setup.take() else {
+            return Vec::new();
+        };
+        let setup_events = setup.update(ts_ms, left_score, right_score, observed);
+        let mut events: Vec<ControllerEvent> =
+            setup_events.into_iter().map(ControllerEvent::BlinkSetup).collect();
+        if setup.is_done() {
+            if let Some(result) = setup.result().cloned() {
+                if setup.failure().is_none() {
+                    let _ = self.store.save_intent(&result);
+                    self.intent_profile = Some(result);
+                    self.refresh_intent_config();
+                    events.push(ControllerEvent::Log {
+                        message: "Blink profile saved".into(),
+                        ts_ms,
+                    });
+                }
+            }
+        } else {
+            self.blink_setup = Some(setup);
+        }
+        events
+    }
+
+    fn refresh_intent_config(&mut self) {
+        let wink_enabled = self.intent_profile.as_ref().map(|p| p.wink_passed).unwrap_or(false);
+        let mut cfg =
+            self.options.config.intent_config(self.options.pixels_per_degree, wink_enabled);
+        if let Some(profile) = &self.intent_profile {
+            cfg.thresholds = profile.thresholds;
+        }
+        self.intent.set_config(cfg);
+    }
+
+    // --- internals ---------------------------------------------------------
+
+    fn predict_screen(
+        &self,
+        features: &heimdall_core::calibration::FeatureVector,
+    ) -> Option<Point> {
+        let profile = self.calibration.as_ref()?;
+        let display = &self.active_display;
+        let display_id = display.id.to_string();
+        let (u, v) = profile.predict_uv(&display_id, features)?;
+        let cu = u.clamp(0.0, 1.0);
+        let cv = v.clamp(0.0, 1.0);
+        Some(display.rect.clamp(Point::new(
+            display.rect.x + cu * display.rect.w,
+            display.rect.y + cv * display.rect.h,
+        )))
+    }
+
+    fn process_fsm_event(
+        &mut self,
+        event: ActivationEvent,
+        now_ms: u64,
+        out: &mut Vec<ControllerEvent>,
+    ) {
+        let transition = self.fsm.handle(event, now_ms);
+        self.apply_transition(transition, now_ms, out);
+    }
+
+    fn apply_transition(
+        &mut self,
+        transition: Transition,
+        now_ms: u64,
+        out: &mut Vec<ControllerEvent>,
+    ) {
+        let mut post_event: Option<ActivationEvent> = None;
+
+        for effect in transition.effects.clone() {
+            match effect {
+                ActivationEffect::OpenCamera => {
+                    if let Err(err) = self.camera.open(transition.epoch) {
+                        post_event =
+                            Some(ActivationEvent::CameraFailed { message: err.to_string() });
+                    }
+                }
+                ActivationEffect::StartInference => {}
+                ActivationEffect::StopInference => {}
+                ActivationEffect::CloseCamera => {
+                    self.camera.close();
+                    post_event = Some(ActivationEvent::CameraClosed);
+                }
+                ActivationEffect::ShowCalibration => {
+                    self.start_calibration_flow();
+                }
+                ActivationEffect::HideCalibration => {
+                    self.calibration_flow = None;
+                    self.pending_calibration = None;
+                }
+                ActivationEffect::EnterTracking => {
+                    self.tracker.reset();
+                    self.intent.reset();
+                    self.last_pointer_sent = None;
+                    self.last_quality_hint_ms = None;
+                    self.foreground_changed = false;
+                }
+                ActivationEffect::PausePointer => {}
+                ActivationEffect::ResumePointer => {}
+                ActivationEffect::CancelIntents => {
+                    self.intent.reset();
+                    self.calibration_flow = None;
+                }
+                ActivationEffect::EnsureInjectorIdle => {}
+                ActivationEffect::HideOverlay => {}
+                ActivationEffect::EmitState { state, epoch } => {
+                    out.push(ControllerEvent::StateChanged {
+                        state,
+                        epoch,
+                        ts_ms: now_ms,
+                        reason: transition.disarm_reason.map(|r| format!("{r:?}")),
+                    });
+                    if state == SessionState::Disarmed {
+                        self.last_pointer_sent = None;
+                        self.foreground_changed = false;
+                        self.calibration_flow = None;
+                        self.pending_calibration = None;
+                    }
+                }
+                ActivationEffect::NotifyError(message) => {
+                    out.push(ControllerEvent::Error { message, ts_ms: now_ms });
+                }
+            }
+        }
+
+        if let Some(event) = post_event {
+            self.process_fsm_event(event, now_ms, out);
+        } else if self.fsm.state() == SessionState::Fault {
+            // Fault is transient: close camera and return to Disarmed.
+            self.process_fsm_event(ActivationEvent::FaultResolved, now_ms, out);
+        }
+    }
+
+    fn start_calibration_flow(&mut self) {
+        let display = self.active_display.clone();
+        let params = CalibrationParams::new(
+            display.id.to_string(),
+            display.rect,
+            display.scale,
+            self.options.pixels_per_degree,
+            heimdall_core::calibration::ModelRef {
+                id: self.options.model_id.clone(),
+                version: self.options.model_version.clone(),
+            },
+            heimdall_core::calibration::CameraRef {
+                name: self.options.camera_name.clone(),
+                id: self.options.camera_id.clone(),
+            },
+            self.profile_fingerprint.clone(),
+        );
+        self.pending_calibration = None;
+        self.calibration_flow = Some(CalibrationFlow::new(params));
+    }
+
+    fn calibration_flow_update(
+        &mut self,
+        out: &VisionOutput,
+        now_ms: u64,
+        events: &mut Vec<ControllerEvent>,
+    ) {
+        let Some(mut flow) = self.calibration_flow.take() else {
+            return;
+        };
+        let flow_events = flow.update(out);
+        for event in flow_events {
+            events.push(ControllerEvent::Calibration(event));
+        }
+
+        if flow.failure().is_some() {
+            self.process_fsm_event(ActivationEvent::CalibrationAborted, now_ms, events);
+            return;
+        }
+
+        if let Some(outcome) = flow.outcome_cloned() {
+            let status = outcome.validation.status;
+            let accept_now = matches!(status, ValidationStatus::Pass)
+                || (matches!(status, ValidationStatus::Warn)
+                    && self.options.accept_degraded_calibration);
+            if accept_now {
+                if let Err(err) = self.store.save_calibration(&outcome.profile) {
+                    events.push(ControllerEvent::Error {
+                        message: format!("failed to save calibration: {err}"),
+                        ts_ms: now_ms,
+                    });
+                    self.process_fsm_event(ActivationEvent::CalibrationAborted, now_ms, events);
+                    return;
+                }
+                self.calibration = Some(outcome.profile.clone());
+                self.calibration_valid = true;
+                events.push(ControllerEvent::CalibrationCompleted {
+                    status,
+                    median_deg: outcome.validation.median_deg,
+                    p90_deg: outcome.validation.p90_deg,
+                    ts_ms: now_ms,
+                });
+                self.process_fsm_event(
+                    ActivationEvent::CalibrationCompleted { accepted: true },
+                    now_ms,
+                    events,
+                );
+            } else if matches!(status, ValidationStatus::Warn) {
+                if self.pending_calibration.is_none() {
+                    events.push(ControllerEvent::CalibrationCompleted {
+                        status,
+                        median_deg: outcome.validation.median_deg,
+                        p90_deg: outcome.validation.p90_deg,
+                        ts_ms: now_ms,
+                    });
+                    events.push(ControllerEvent::Log {
+                        message: "Calibration degraded (Warn) - awaiting confirmation".into(),
+                        ts_ms: now_ms,
+                    });
+                }
+                self.pending_calibration = Some(outcome);
+            } else {
+                self.process_fsm_event(ActivationEvent::CalibrationAborted, now_ms, events);
+            }
+            return;
+        }
+
+        if !flow.is_finished() {
+            self.calibration_flow = Some(flow);
+        }
+    }
+}

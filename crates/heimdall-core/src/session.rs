@@ -105,6 +105,7 @@ pub enum DisarmReason {
     InjectorFailure,
     InternalFault,
     CameraFailed,
+    MouseOverride,
 }
 
 impl DisarmReason {
@@ -117,7 +118,7 @@ impl DisarmReason {
             Self::CameraUnplugged | Self::DisplayChanged | Self::PermissionRevoked => 3,
             Self::CancelKey => 4,
             Self::ToggleChord | Self::HoldReleased => 5,
-            Self::TrayStop | Self::ExternalCommand => 6,
+            Self::TrayStop | Self::ExternalCommand | Self::MouseOverride => 6,
             Self::FaceLostTimeout
             | Self::ConfigChanged
             | Self::CalibrationAborted

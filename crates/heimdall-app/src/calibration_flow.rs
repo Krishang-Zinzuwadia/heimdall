@@ -1,0 +1,698 @@
+//! Calibration flow engine: framing → 9-point training → ridge fit → 5-point
+//! validation → outcome (`docs/03-calibration.md` §3–5).
+
+use crate::profile_store::now_rfc3339;
+use heimdall_core::calibration::{
+    compute_validation_metrics, fit_ridge, CalibrationProfile, CalibrationSample, CameraRef,
+    DisplayCalibration, FitOptions, GeometryAssumption, GridSpec, MappingProfile, ModelRef,
+    ProfileStatus, RidgeFit, ValidationMetrics, ValidationStatus, FEATURE_VERSION,
+    PROFILE_SCHEMA_VERSION,
+};
+use heimdall_core::tracker::DisplayRect;
+use heimdall_vision::VisionOutput;
+use serde::{Deserialize, Serialize};
+
+pub const DEFAULT_SETTLE_MS: u64 = 300;
+pub const DEFAULT_COLLECT_MS: u64 = 900;
+pub const DEFAULT_MIN_VALID_SAMPLES: usize = 12;
+pub const DEFAULT_MAX_RETRIES: u8 = 2;
+pub const DEFAULT_FRAMING_STABLE_MS: u64 = 1000;
+pub const DEFAULT_VALIDATION_RETRIES: u8 = 1;
+
+/// Parameters for one calibration session.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CalibrationParams {
+    pub display_id: String,
+    pub display_rect: DisplayRect,
+    pub scale: f32,
+    pub grid: GridSpec,
+    pub settle_ms: u64,
+    pub collect_ms: u64,
+    pub min_valid_samples: usize,
+    pub max_retries: u8,
+    pub pixels_per_degree: f32,
+    pub model: ModelRef,
+    pub camera: CameraRef,
+    pub layout_fingerprint: String,
+    pub app_version: String,
+    pub framing_stable_ms: u64,
+    pub validation_retries: u8,
+}
+
+impl CalibrationParams {
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        display_id: impl Into<String>,
+        display_rect: DisplayRect,
+        scale: f32,
+        pixels_per_degree: f32,
+        model: ModelRef,
+        camera: CameraRef,
+        layout_fingerprint: impl Into<String>,
+    ) -> Self {
+        Self {
+            display_id: display_id.into(),
+            display_rect,
+            scale,
+            grid: GridSpec::default(),
+            settle_ms: DEFAULT_SETTLE_MS,
+            collect_ms: DEFAULT_COLLECT_MS,
+            min_valid_samples: DEFAULT_MIN_VALID_SAMPLES,
+            max_retries: DEFAULT_MAX_RETRIES,
+            pixels_per_degree,
+            model,
+            camera,
+            layout_fingerprint: layout_fingerprint.into(),
+            app_version: env!("CARGO_PKG_VERSION").to_string(),
+            framing_stable_ms: DEFAULT_FRAMING_STABLE_MS,
+            validation_retries: DEFAULT_VALIDATION_RETRIES,
+        }
+    }
+}
+
+/// Coarse phase of a calibration session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CalibrationPhase {
+    Framing,
+    Training,
+    Fitting,
+    Validating,
+    Complete,
+    Failed,
+}
+
+/// Events emitted by [`CalibrationFlow::update`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum CalibrationEvent {
+    PhaseChanged { phase: CalibrationPhase, ts_ms: u64 },
+    FramingProgress { stable_ms: u64, required_ms: u64, ts_ms: u64, hint: Option<String> },
+    PointStarted { phase: CalibrationPhase, index: usize, total: usize, u: f32, v: f32, ts_ms: u64 },
+    PointRetry { phase: CalibrationPhase, index: usize, attempt: u8, collected: usize, ts_ms: u64 },
+    PointCompleted { phase: CalibrationPhase, index: usize, collected: usize, ts_ms: u64 },
+    FitCompleted { lambda: f64, ts_ms: u64 },
+    Completed { status: ValidationStatus, median_deg: f32, p90_deg: f32, ts_ms: u64 },
+    Failed { reason: String, ts_ms: u64 },
+}
+
+/// Result of a successful (Pass or Warn) calibration run.
+#[derive(Debug, Clone)]
+pub struct CalibrationOutcome {
+    pub profile: CalibrationProfile,
+    pub fit: RidgeFit,
+    pub validation: ValidationMetrics,
+}
+
+/// Builds the training grid in presentation order: centre first, then outer
+/// points (corners before edges). `u`/`v` are normalised display coordinates.
+pub fn training_grid(grid: GridSpec) -> Vec<(f32, f32)> {
+    let cols = grid.cols.max(1);
+    let rows = grid.rows.max(1);
+    let margin = grid.margin.clamp(0.0, 0.4);
+    let axis = |n: u32, idx: u32| -> f32 {
+        if n <= 1 {
+            0.5
+        } else {
+            margin + (1.0 - 2.0 * margin) * idx as f32 / (n - 1) as f32
+        }
+    };
+    let mut points: Vec<(f32, f32)> = Vec::new();
+    for r in 0..rows {
+        for c in 0..cols {
+            points.push((axis(cols, c), axis(rows, r)));
+        }
+    }
+    let mut ordered = Vec::with_capacity(points.len());
+    if let Some(idx) = points
+        .iter()
+        .enumerate()
+        .min_by(|(_, a), (_, b)| {
+            let da = (a.0 - 0.5).powi(2) + (a.1 - 0.5).powi(2);
+            let db = (b.0 - 0.5).powi(2) + (b.1 - 0.5).powi(2);
+            da.partial_cmp(&db).unwrap_or(std::cmp::Ordering::Equal)
+        })
+        .map(|(i, _)| i)
+    {
+        ordered.push(points.remove(idx));
+    }
+    points.sort_by(|a, b| {
+        let da = (a.0 - 0.5).abs() + (a.1 - 0.5).abs();
+        let db = (b.0 - 0.5).abs() + (b.1 - 0.5).abs();
+        db.partial_cmp(&da)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal))
+            .then_with(|| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal))
+    });
+    ordered.extend(points);
+    ordered
+}
+
+/// Fixed 5-point validation grid, chosen off the default 3x3 training grid.
+pub fn validation_grid() -> Vec<(f32, f32)> {
+    vec![(0.22, 0.28), (0.78, 0.24), (0.26, 0.78), (0.76, 0.74), (0.47, 0.46)]
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Target {
+    u: f32,
+    v: f32,
+}
+
+enum Stage {
+    Framing {
+        stable_since_ms: Option<u64>,
+        last_ts_ms: Option<u64>,
+        last_bucket: u64,
+    },
+    Training {
+        points: Vec<Target>,
+        next: usize,
+        retries: u8,
+        point_start_ms: Option<u64>,
+        current: Vec<CalibrationSample>,
+        current_valid: usize,
+        all: Vec<CalibrationSample>,
+    },
+    Validating {
+        fit: RidgeFit,
+        points: Vec<Target>,
+        next: usize,
+        retries: u8,
+        point_start_ms: Option<u64>,
+        current_preds: Vec<(f32, f32)>,
+        errors_px: Vec<f32>,
+    },
+    Busy,
+    Done,
+}
+
+/// State machine for one calibration session.
+pub struct CalibrationFlow {
+    params: CalibrationParams,
+    phase: CalibrationPhase,
+    stage: Stage,
+    outcome: Option<CalibrationOutcome>,
+    failure: Option<String>,
+    fit: Option<RidgeFit>,
+}
+
+impl CalibrationFlow {
+    pub fn new(params: CalibrationParams) -> Self {
+        Self {
+            params,
+            phase: CalibrationPhase::Framing,
+            stage: Stage::Framing { stable_since_ms: None, last_ts_ms: None, last_bucket: 0 },
+            outcome: None,
+            failure: None,
+            fit: None,
+        }
+    }
+
+    pub fn phase(&self) -> CalibrationPhase {
+        self.phase
+    }
+
+    pub fn params(&self) -> &CalibrationParams {
+        &self.params
+    }
+
+    /// The current target in normalised display coordinates, if a point is active.
+    pub fn current_target(&self) -> Option<(f32, f32)> {
+        match &self.stage {
+            Stage::Training { points, next, .. } => points.get(*next).map(|t| (t.u, t.v)),
+            Stage::Validating { points, next, .. } => points.get(*next).map(|t| (t.u, t.v)),
+            _ => None,
+        }
+    }
+
+    /// The current target in logical display pixels, if a point is active.
+    pub fn current_target_px(&self) -> Option<(f32, f32)> {
+        self.current_target().map(|(u, v)| {
+            let rect = self.params.display_rect;
+            (rect.x + u * rect.w, rect.y + v * rect.h)
+        })
+    }
+
+    /// Current point progress `(index, total)` within training or validation.
+    pub fn point_progress(&self) -> Option<(usize, usize)> {
+        match &self.stage {
+            Stage::Training { points, next, .. } if *next < points.len() => {
+                Some((*next, points.len()))
+            }
+            Stage::Validating { points, next, .. } if *next < points.len() => {
+                Some((*next, points.len()))
+            }
+            _ => None,
+        }
+    }
+
+    pub fn outcome(&self) -> Option<&CalibrationOutcome> {
+        self.outcome.as_ref()
+    }
+
+    pub fn outcome_cloned(&self) -> Option<CalibrationOutcome> {
+        self.outcome.clone()
+    }
+
+    pub fn failure(&self) -> Option<&str> {
+        self.failure.as_deref()
+    }
+
+    pub fn fit(&self) -> Option<&RidgeFit> {
+        self.fit.as_ref()
+    }
+
+    pub fn is_finished(&self) -> bool {
+        matches!(self.stage, Stage::Done | Stage::Busy)
+    }
+
+    /// Aborts the flow (nothing is persisted).
+    pub fn abort(&mut self) {
+        if !self.is_finished() {
+            self.phase = CalibrationPhase::Failed;
+            self.failure = Some("calibration aborted".into());
+            self.stage = Stage::Done;
+        }
+    }
+
+    fn fail(&mut self, reason: String, ts_ms: u64, events: &mut Vec<CalibrationEvent>) -> Stage {
+        self.phase = CalibrationPhase::Failed;
+        self.failure = Some(reason.clone());
+        events.push(CalibrationEvent::Failed { reason, ts_ms });
+        Stage::Done
+    }
+
+    fn finish(
+        &mut self,
+        fit: RidgeFit,
+        validation: ValidationMetrics,
+        ts_ms: u64,
+        events: &mut Vec<CalibrationEvent>,
+    ) -> Stage {
+        self.phase = CalibrationPhase::Complete;
+        let status = match validation.status {
+            ValidationStatus::Pass => ProfileStatus::Valid,
+            ValidationStatus::Warn => ProfileStatus::Degraded,
+            _ => ProfileStatus::Unvalidated,
+        };
+        let p = &self.params;
+        let profile = CalibrationProfile {
+            schema_version: PROFILE_SCHEMA_VERSION,
+            profile_id: format!("profile-{}-{}", p.display_id, ts_ms),
+            created_at: now_rfc3339(),
+            app_version: p.app_version.clone(),
+            model: p.model.clone(),
+            feature_version: FEATURE_VERSION,
+            layout_fingerprint: p.layout_fingerprint.clone(),
+            camera: p.camera.clone(),
+            geometry_assumption: GeometryAssumption::default(),
+            feature_stats: fit.standardizer.clone(),
+            mapping: MappingProfile {
+                kind: "ridge_v1".into(),
+                poly_degree: 2,
+                lambda: fit.lambda,
+                displays: vec![DisplayCalibration {
+                    display_id: p.display_id.clone(),
+                    rect: p.display_rect,
+                    scale: p.scale,
+                    grid: p.grid,
+                    weights_u: fit.weights_u.clone(),
+                    weights_v: fit.weights_v.clone(),
+                    bias_recentre_px: [0.0, 0.0],
+                    validation,
+                }],
+                selection: "single_display".into(),
+            },
+            blink_profile_ref: None,
+            status,
+        };
+        events.push(CalibrationEvent::Completed {
+            status: validation.status,
+            median_deg: validation.median_deg,
+            p90_deg: validation.p90_deg,
+            ts_ms,
+        });
+        self.outcome = Some(CalibrationOutcome { profile, fit, validation });
+        Stage::Done
+    }
+
+    /// Feeds one frame output through the calibration state machine.
+    pub fn update(&mut self, output: &VisionOutput) -> Vec<CalibrationEvent> {
+        let mut events = Vec::new();
+        if matches!(self.stage, Stage::Busy | Stage::Done) || self.failure.is_some() {
+            return events;
+        }
+        let ts = output.ts_ms;
+        let stage = std::mem::replace(&mut self.stage, Stage::Busy);
+        let params = self.params.clone();
+
+        let new_stage = match stage {
+            Stage::Framing { mut stable_since_ms, mut last_ts_ms, mut last_bucket } => {
+                let usable =
+                    output.face_present && output.quality.is_ok() && !output.quality.eyes_closed;
+                if usable {
+                    if stable_since_ms.is_none() {
+                        stable_since_ms = Some(ts);
+                    }
+                    if let Some(last) = last_ts_ms {
+                        if ts.saturating_sub(last) > 500 {
+                            stable_since_ms = Some(ts);
+                        }
+                    }
+                    last_ts_ms = Some(ts);
+                    let stable = ts.saturating_sub(stable_since_ms.unwrap_or(ts));
+                    let bucket = stable / 250;
+                    if bucket != last_bucket || stable == 0 {
+                        events.push(CalibrationEvent::FramingProgress {
+                            stable_ms: stable,
+                            required_ms: params.framing_stable_ms,
+                            ts_ms: ts,
+                            hint: None,
+                        });
+                        last_bucket = bucket;
+                    }
+                    if stable >= params.framing_stable_ms {
+                        let points = training_grid(params.grid)
+                            .into_iter()
+                            .map(|(u, v)| Target { u, v })
+                            .collect();
+                        self.phase = CalibrationPhase::Training;
+                        events.push(CalibrationEvent::PhaseChanged {
+                            phase: CalibrationPhase::Training,
+                            ts_ms: ts,
+                        });
+                        Stage::Training {
+                            points,
+                            next: 0,
+                            retries: 0,
+                            point_start_ms: None,
+                            current: Vec::new(),
+                            current_valid: 0,
+                            all: Vec::new(),
+                        }
+                    } else {
+                        Stage::Framing { stable_since_ms, last_ts_ms, last_bucket }
+                    }
+                } else {
+                    let hint = if !output.face_present {
+                        Some("No face detected — look at the camera".to_string())
+                    } else {
+                        output.quality.hint().map(str::to_string)
+                    };
+                    events.push(CalibrationEvent::FramingProgress {
+                        stable_ms: 0,
+                        required_ms: params.framing_stable_ms,
+                        ts_ms: ts,
+                        hint,
+                    });
+                    Stage::Framing { stable_since_ms: None, last_ts_ms: None, last_bucket: 0 }
+                }
+            }
+            Stage::Training {
+                points,
+                mut next,
+                mut retries,
+                mut point_start_ms,
+                mut current,
+                mut current_valid,
+                mut all,
+            } => {
+                let target = match points.get(next).copied() {
+                    Some(target) => target,
+                    None => {
+                        let done = self.fail("training grid is empty".into(), ts, &mut events);
+                        self.stage = done;
+                        return events;
+                    }
+                };
+                if point_start_ms.is_none() {
+                    point_start_ms = Some(ts);
+                    events.push(CalibrationEvent::PointStarted {
+                        phase: CalibrationPhase::Training,
+                        index: next,
+                        total: points.len(),
+                        u: target.u,
+                        v: target.v,
+                        ts_ms: ts,
+                    });
+                }
+                let start = point_start_ms.unwrap_or(ts);
+                let elapsed = ts.saturating_sub(start);
+                let window_end = params.settle_ms + params.collect_ms;
+                if elapsed >= params.settle_ms && elapsed <= window_end {
+                    if let Some(sample) = &output.sample {
+                        if output.face_present
+                            && output.quality.is_ok()
+                            && !output.quality.eyes_closed
+                        {
+                            current.push(CalibrationSample {
+                                features: sample.features,
+                                target_u: target.u,
+                                target_v: target.v,
+                                weight: sample.confidence.max(0.05),
+                                point_index: next,
+                            });
+                            current_valid += 1;
+                        }
+                    }
+                }
+                if elapsed >= window_end {
+                    if current_valid >= params.min_valid_samples {
+                        let collected = current_valid;
+                        all.append(&mut current);
+                        events.push(CalibrationEvent::PointCompleted {
+                            phase: CalibrationPhase::Training,
+                            index: next,
+                            collected,
+                            ts_ms: ts,
+                        });
+                        next += 1;
+                        retries = 0;
+                        point_start_ms = None;
+                        current_valid = 0;
+                        if next >= points.len() {
+                            self.phase = CalibrationPhase::Fitting;
+                            events.push(CalibrationEvent::PhaseChanged {
+                                phase: CalibrationPhase::Fitting,
+                                ts_ms: ts,
+                            });
+                            match fit_ridge(&all, &FitOptions::default()) {
+                                Ok(fit) => {
+                                    events.push(CalibrationEvent::FitCompleted {
+                                        lambda: fit.lambda,
+                                        ts_ms: ts,
+                                    });
+                                    self.fit = Some(fit.clone());
+                                    self.phase = CalibrationPhase::Validating;
+                                    events.push(CalibrationEvent::PhaseChanged {
+                                        phase: CalibrationPhase::Validating,
+                                        ts_ms: ts,
+                                    });
+                                    let vpoints = validation_grid()
+                                        .into_iter()
+                                        .map(|(u, v)| Target { u, v })
+                                        .collect();
+                                    Stage::Validating {
+                                        fit,
+                                        points: vpoints,
+                                        next: 0,
+                                        retries: 0,
+                                        point_start_ms: None,
+                                        current_preds: Vec::new(),
+                                        errors_px: Vec::new(),
+                                    }
+                                }
+                                Err(err) => self.fail(
+                                    format!("calibration fit failed: {err}"),
+                                    ts,
+                                    &mut events,
+                                ),
+                            }
+                        } else {
+                            Stage::Training {
+                                points,
+                                next,
+                                retries,
+                                point_start_ms,
+                                current,
+                                current_valid,
+                                all,
+                            }
+                        }
+                    } else {
+                        let collected = current_valid;
+                        if retries < params.max_retries {
+                            retries += 1;
+                            events.push(CalibrationEvent::PointRetry {
+                                phase: CalibrationPhase::Training,
+                                index: next,
+                                attempt: retries,
+                                collected,
+                                ts_ms: ts,
+                            });
+                            Stage::Training {
+                                points,
+                                next,
+                                retries,
+                                point_start_ms: None,
+                                current: Vec::new(),
+                                current_valid: 0,
+                                all,
+                            }
+                        } else {
+                            self.fail(
+                                format!(
+                                    "not enough valid samples at point {next} ({collected}/{})",
+                                    params.min_valid_samples
+                                ),
+                                ts,
+                                &mut events,
+                            )
+                        }
+                    }
+                } else {
+                    Stage::Training {
+                        points,
+                        next,
+                        retries,
+                        point_start_ms,
+                        current,
+                        current_valid,
+                        all,
+                    }
+                }
+            }
+            Stage::Validating {
+                fit,
+                points,
+                mut next,
+                mut retries,
+                mut point_start_ms,
+                mut current_preds,
+                mut errors_px,
+            } => {
+                let target = match points.get(next).copied() {
+                    Some(target) => target,
+                    None => {
+                        let done = self.fail("validation grid is empty".into(), ts, &mut events);
+                        self.stage = done;
+                        return events;
+                    }
+                };
+                if point_start_ms.is_none() {
+                    point_start_ms = Some(ts);
+                    events.push(CalibrationEvent::PointStarted {
+                        phase: CalibrationPhase::Validating,
+                        index: next,
+                        total: points.len(),
+                        u: target.u,
+                        v: target.v,
+                        ts_ms: ts,
+                    });
+                }
+                let start = point_start_ms.unwrap_or(ts);
+                let elapsed = ts.saturating_sub(start);
+                let window_end = params.settle_ms + params.collect_ms;
+                if elapsed >= params.settle_ms && elapsed <= window_end {
+                    if let Some(sample) = &output.sample {
+                        if output.face_present
+                            && output.quality.is_ok()
+                            && !output.quality.eyes_closed
+                        {
+                            let (pu, pv) = fit.predict_uv(&sample.features);
+                            current_preds.push((pu, pv));
+                        }
+                    }
+                }
+                if elapsed >= window_end {
+                    if !current_preds.is_empty() {
+                        let n = current_preds.len() as f32;
+                        let mean_u = current_preds.iter().map(|p| p.0).sum::<f32>() / n;
+                        let mean_v = current_preds.iter().map(|p| p.1).sum::<f32>() / n;
+                        let rect = params.display_rect;
+                        let target_px = (rect.x + target.u * rect.w, rect.y + target.v * rect.h);
+                        let pred_px = (rect.x + mean_u * rect.w, rect.y + mean_v * rect.h);
+                        let dx = pred_px.0 - target_px.0;
+                        let dy = pred_px.1 - target_px.1;
+                        errors_px.push((dx * dx + dy * dy).sqrt());
+                        events.push(CalibrationEvent::PointCompleted {
+                            phase: CalibrationPhase::Validating,
+                            index: next,
+                            collected: current_preds.len(),
+                            ts_ms: ts,
+                        });
+                        next += 1;
+                        retries = 0;
+                        point_start_ms = None;
+                        current_preds.clear();
+                        if next >= points.len() {
+                            let validation =
+                                compute_validation_metrics(&errors_px, params.pixels_per_degree);
+                            match validation.status {
+                                ValidationStatus::Pass | ValidationStatus::Warn => {
+                                    self.finish(fit, validation, ts, &mut events)
+                                }
+                                _ => self.fail(
+                                    format!(
+                                        "calibration validation failed (median {:.2} deg, p90 {:.2} deg)",
+                                        validation.median_deg, validation.p90_deg
+                                    ),
+                                    ts,
+                                    &mut events,
+                                ),
+                            }
+                        } else {
+                            Stage::Validating {
+                                fit,
+                                points,
+                                next,
+                                retries,
+                                point_start_ms,
+                                current_preds,
+                                errors_px,
+                            }
+                        }
+                    } else if retries < params.validation_retries {
+                        retries += 1;
+                        events.push(CalibrationEvent::PointRetry {
+                            phase: CalibrationPhase::Validating,
+                            index: next,
+                            attempt: retries,
+                            collected: 0,
+                            ts_ms: ts,
+                        });
+                        Stage::Validating {
+                            fit,
+                            points,
+                            next,
+                            retries,
+                            point_start_ms: None,
+                            current_preds: Vec::new(),
+                            errors_px,
+                        }
+                    } else {
+                        self.fail(
+                            format!("validation point {next} produced no valid samples"),
+                            ts,
+                            &mut events,
+                        )
+                    }
+                } else {
+                    Stage::Validating {
+                        fit,
+                        points,
+                        next,
+                        retries,
+                        point_start_ms,
+                        current_preds,
+                        errors_px,
+                    }
+                }
+            }
+            other => other,
+        };
+        self.stage = new_stage;
+        events
+    }
+}

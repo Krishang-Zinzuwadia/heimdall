@@ -54,6 +54,11 @@ enum Command {
         #[arg(long, default_value_t = 38.0)]
         pixels_per_degree: f32,
     },
+    /// Validate a replay/session JSON file and print a summary
+    Replay {
+        /// Path to a session.json written by the synthetic generator or recorder
+        session: PathBuf,
+    },
     /// Print build and schema information
     Info,
 }
@@ -112,6 +117,31 @@ fn main() -> Result<()> {
                 "latency": latency_stats(&latencies_ms),
             });
             println!("{}", serde_json::to_string_pretty(&report)?);
+        }
+        Command::Replay { session } => {
+            let raw = fs::read_to_string(&session)
+                .with_context(|| format!("reading replay session {}", session.display()))?;
+            let replay: heimdall_research::replay::ReplaySession =
+                serde_json::from_str(&raw).map_err(anyhow::Error::msg)?;
+            replay.validate().map_err(anyhow::Error::msg)?;
+            println!("session: {}", replay.session_id);
+            println!("schema: {} (valid)", replay.schema_version);
+            println!(
+                "frames: {} @ {} fps ({}x{})",
+                replay.frame_source.frame_count,
+                replay.frame_source.fps,
+                replay.frame_source.width,
+                replay.frame_source.height
+            );
+            println!(
+                "display: {} {}x{} @ {:.2} px/deg",
+                replay.display.name,
+                replay.display.rect.w,
+                replay.display.rect.h,
+                replay.display.pixels_per_degree
+            );
+            println!("targets: {}", replay.targets.len());
+            println!("gestures: {}", replay.gestures.len());
         }
         Command::Info => {
             println!("heimdall-research {}", env!("CARGO_PKG_VERSION"));
