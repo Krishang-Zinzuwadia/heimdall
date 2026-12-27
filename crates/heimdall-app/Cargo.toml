@@ -1,0 +1,22 @@
+[package]
+name = "heimdall-app"
+description = "Heimdall application: controller orchestration, CLI, and desktop wiring"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "heimdall"
+path = "src/main.rs"
+
+[dependencies]
+heimdall-core.workspace = true
+heimdall-config.workspace = true
+heimdall-vision.workspace = true
+heimdall-platform.workspace = true
+anyhow.workspace = true
+clap.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true

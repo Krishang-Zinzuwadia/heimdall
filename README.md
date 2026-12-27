@@ -2,7 +2,7 @@
 
 > Webcam gaze control with blink-to-click for the desktop.
 
-**Status: design phase — documentation only. No code yet.**
+**Status: Phase 1 complete** — Rust workspace and core engine implemented. See [docs/12-build-plan.md](docs/12-build-plan.md) for phase progress.
 
 ## What it is
 
@@ -75,6 +75,20 @@ hotkey chord ──► Controller (activation FSM) ──► Camera ──► Vi
 - Latency and accuracy targets are **p95** unless stated otherwise.
 - "Must / should / could" follow RFC 2119 intent.
 - Revenue-safe assumption: all model and dataset licenses must be verified before shipping; see [09](docs/09-evaluation-and-testing.md) and [10](docs/10-privacy-and-security.md).
+
+## Development
+
+Requirements: Rust 1.80+ (stable) and Cargo. The workspace is Rust-only — no Python or Node build step for the core crates.
+
+```bash
+cargo check --workspace
+cargo run -p heimdall-app                                              # CLI binary
+cargo run -p heimdall-research -- info
+cargo run -p heimdall-research -- synth --duration-ms 12000
+cargo run -p heimdall-research -- metrics --errors-px 10,20,30,120 --latencies-ms 50,80,95,200
+```
+
+Workspace layout: `crates/heimdall-core` (pure domain logic), `heimdall-config`, `heimdall-vision`, `heimdall-platform`, `heimdall-app`, `heimdall-research`. Architecture details live in [docs/01-architecture.md](docs/01-architecture.md); phase plan in [docs/12-build-plan.md](docs/12-build-plan.md).
 
 ## Open questions to settle before M1
 
