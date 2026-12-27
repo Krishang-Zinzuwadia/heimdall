@@ -1,11 +1,19 @@
 [package]
 name = "heimdall-vision"
-description = "Camera capture, vision pipeline, ONNX scaffolding, and feature extraction for Heimdall"
+description = "Camera capture, vision pipeline, ONNX inference, and feature extraction for Heimdall"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 authors.workspace = true
 repository.workspace = true
+
+[features]
+default = []
+# ONNX Runtime inference (`ort`). Enables OnnxFaceDetector / OnnxLandmarkDetector /
+# OnnxGazeEstimator with `ort::environment::Environment` session loading.
+onnx = ["dep:ort"]
+# Hardware webcam capture via `nokhwa` (MSMF / AVFoundation / V4L2).
+camera = ["dep:nokhwa"]
 
 [dependencies]
 heimdall-core.workspace = true
@@ -14,3 +22,5 @@ serde_json.workspace = true
 thiserror.workspace = true
 sha2.workspace = true
 hex.workspace = true
+ort = { version = "=2.0.0-rc.15", optional = true }
+nokhwa = { version = "0.10", optional = true, features = ["input-native"] }

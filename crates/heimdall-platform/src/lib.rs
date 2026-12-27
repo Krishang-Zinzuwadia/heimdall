@@ -4,6 +4,10 @@
 //! Windows implementations live in [`windows`] (Phase 2). macOS and Linux
 //! adapters are added in Phase 4 behind the same traits.
 
+#[cfg(target_os = "linux")]
+pub mod linux;
+#[cfg(target_os = "macos")]
+pub mod macos;
 pub mod mock;
 #[cfg(target_os = "windows")]
 pub mod windows;
@@ -98,29 +102,53 @@ pub trait ForegroundMonitor: Send {
     fn poll_foreground_changed(&mut self) -> bool;
 }
 
-/// Creates the platform default chord listener (Windows hook; no-op elsewhere).
+/// True when running inside a Wayland session (no native global grabs/injection).
+pub fn is_wayland() -> bool {
+    std::env::var_os("WAYLAND_DISPLAY").is_some()
+        || std::env::var("XDG_SESSION_TYPE")
+            .map(|v| v.eq_ignore_ascii_case("wayland"))
+            .unwrap_or(false)
+}
+
+/// Creates the platform default chord listener (Windows hook, Linux X11 grab,
+/// macOS event tap; no-op on Wayland/unknown platforms). On Wayland use a
+/// compositor shortcut calling `heimdall toggle` instead.
 pub fn default_chord_listener() -> Box<dyn ChordListener> {
     #[cfg(target_os = "windows")]
     {
         return Box::new(windows::hotkey::WindowsChordListener::new());
     }
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "linux")]
     {
-        Box::new(mock::NullChordListener::default())
+        if !is_wayland() {
+            return Box::new(linux::X11ChordListener::new());
+        }
     }
+    #[cfg(target_os = "macos")]
+    {
+        return Box::new(macos::MacChordListener::new());
+    }
+    Box::new(mock::NullChordListener::default())
 }
 
-/// Creates the platform default pointer backend. Non-Windows builds return an
-/// unsupported backend; use [`mock::RecordingPointerBackend`] for simulation.
+/// Creates the platform default pointer backend. Unsupported platforms return
+/// an unsupported backend; use [`mock::RecordingPointerBackend`] for simulation.
 pub fn default_pointer_backend() -> Result<Box<dyn PointerBackend>, PlatformError> {
     #[cfg(target_os = "windows")]
     {
         return Ok(Box::new(windows::injector::WindowsPointerBackend::new()?));
     }
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(all(target_os = "linux", not(test)))]
     {
-        Ok(Box::new(mock::UnsupportedPointerBackend))
+        if !is_wayland() {
+            return Ok(Box::new(linux::X11PointerBackend::new()?));
+        }
     }
+    #[cfg(target_os = "macos")]
+    {
+        return Ok(Box::new(macos::MacPointerBackend::new()?));
+    }
+    Ok(Box::new(mock::UnsupportedPointerBackend))
 }
 
 /// Creates the platform default display provider.
@@ -129,10 +157,16 @@ pub fn default_display_provider() -> Box<dyn DisplayProvider> {
     {
         return Box::new(windows::displays::WindowsDisplayProvider::new());
     }
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "linux")]
     {
-        Box::new(mock::SingleDisplayProvider::default())
+        return Box::new(linux::X11DisplayProvider::new());
     }
+    #[cfg(target_os = "macos")]
+    {
+        return Box::new(macos::MacDisplayProvider::new());
+    }
+    #[allow(unreachable_code)]
+    Box::new(mock::SingleDisplayProvider::default())
 }
 
 /// Creates the platform default foreground monitor.
@@ -141,10 +175,15 @@ pub fn default_foreground_monitor() -> Box<dyn ForegroundMonitor> {
     {
         return Box::new(windows::displays::WindowsForegroundMonitor::new());
     }
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(all(target_os = "linux", not(test)))]
     {
-        Box::new(mock::NullForegroundMonitor)
+        if !is_wayland() {
+            if let Ok(monitor) = linux::X11ForegroundMonitor::try_new() {
+                return Box::new(monitor);
+            }
+        }
     }
+    Box::new(mock::NullForegroundMonitor)
 }
 
 /// Crate identifier used in diagnostics.
