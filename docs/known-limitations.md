@@ -14,8 +14,12 @@ This page is deliberately honest about what Heimdall does not do (yet).
 - **No custom gaze model training.** Pretrained ONNX models + per-user
   calibration are the v1 design; personalisation is a post-1.0 research track.
 
-## Build status (Phase 4)
+## Build status (after Phase 5)
 
+- Automated verification: **167 tests** across the workspace (unit,
+  integration, property-based safety invariants, CLI end-to-end) — see
+  [test-report.md](test-report.md) for coverage, bugs fixed during testing, and
+  the remaining manual/hardware checklist.
 - The desktop shell and `heimdall sim` run with a deterministic **scripted demo
   vision backend** so all interaction flows are runnable without hardware.
 - The **Windows** (low-level hook, SendInput, DPAPI, overlay styles), **Linux
