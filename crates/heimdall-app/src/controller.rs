@@ -78,8 +78,11 @@ pub struct ControllerDeps {
 }
 
 /// Observable controller events (for CLI logs, tests, and the desktop UI).
+///
+/// Serialized with serde's default external tagging (`{"Variant": {...}}`) so
+/// nested internally-tagged events (intent/calibration/blink setup) keep their
+/// own `type` field without conflicting.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
 pub enum ControllerEvent {
     StateChanged { state: SessionState, epoch: SessionEpoch, ts_ms: u64, reason: Option<String> },
     PointerMoved { target: PointerTarget, ts_ms: u64 },
@@ -977,5 +980,38 @@ impl Controller {
         if !flow.is_finished() {
             self.calibration_flow = Some(flow);
         }
+    }
+
+    /// Applies a new configuration at runtime (timers, tracker, intent; profiles kept).
+    pub fn apply_config(&mut self, config: Config) {
+        self.fsm.set_timing(config.activation_timing());
+        self.tracker.update_config(config.tracker_config(self.options.pixels_per_degree));
+        self.options.config = config;
+        self.refresh_intent_config();
+    }
+
+    /// Reloads calibration and blink profiles from the store and re-validates
+    /// the layout fingerprint. Call after deleting/rolling back profiles.
+    pub fn reload_profiles(&mut self) {
+        self.calibration = match self.store.load_calibration() {
+            Ok(Some(profile)) => Some(profile),
+            _ => None,
+        };
+        self.calibration_valid = self
+            .calibration
+            .as_ref()
+            .map(|profile| {
+                profile.layout_fingerprint == self.profile_fingerprint
+                    && matches!(
+                        profile.status,
+                        heimdall_core::calibration::ProfileStatus::Valid
+                            | heimdall_core::calibration::ProfileStatus::Degraded
+                    )
+            })
+            .unwrap_or(false);
+        self.intent_profile = self.store.load_intent().ok().flatten();
+        self.pending_calibration = None;
+        self.calibration_flow = None;
+        self.refresh_intent_config();
     }
 }
