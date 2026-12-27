@@ -1,0 +1,37 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/heimdall-core",
+    "crates/heimdall-config",
+    "crates/heimdall-vision",
+    "crates/heimdall-platform",
+    "crates/heimdall-app",
+    "crates/heimdall-research",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+authors = ["Krishang Zinzuwadia"]
+repository = "https://github.com/Krishang-Zinzuwadia/heimdall"
+rust-version = "1.80"
+description = "Webcam gaze control with blink-to-click for the desktop"
+
+[workspace.dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "0.8"
+thiserror = "2"
+anyhow = "1"
+clap = { version = "4", features = ["derive"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+sha2 = "0.10"
+hex = "0.4"
+dirs = "5"
+
+heimdall-core = { path = "crates/heimdall-core" }
+heimdall-config = { path = "crates/heimdall-config" }
+heimdall-vision = { path = "crates/heimdall-vision" }
+heimdall-platform = { path = "crates/heimdall-platform" }

@@ -1,0 +1,12 @@
+[package]
+name = "heimdall-platform"
+description = "OS adapters for Heimdall: hotkeys, pointer/click injection, displays, overlay"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[dependencies]
+heimdall-core.workspace = true
+thiserror.workspace = true
