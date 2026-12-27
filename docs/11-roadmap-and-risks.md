@@ -3,7 +3,7 @@
 ## 1. Phasing principles
 
 - **De-risk the fundamentals first:** plain-RGB accuracy, blink separation, and the activation gate are the three things most likely to kill the product. Prove them before polishing a cross-platform shell.
-- **Research in Python, ship in Rust.** The harness validates models and the pipeline; the Rust core is written so its logic is testable without hardware from day one.
+- **Rust end to end.** One language and one pipeline for research, replay, and production; the same `heimdall-vision`/`heimdall-core` code runs in the benchmark binaries and in the app, so nothing needs porting and metrics transfer directly. Everything is testable without hardware from day one.
 - **Safety gates precede feature gates.** False clicks and modifier leaks are stop-ship (see [09 § 9](09-evaluation-and-testing.md#9-bug-severity-and-triage)).
 - **No custom model training until the interaction product works** and only if gates in [02 § 8](02-gaze-estimation.md#8-research-appendix--training-our-own-model-m5-conditional) pass.
 - **One platform end-to-end first (Windows), then parity.** The architecture is cross-platform from the start; porting is a milestone, not a rewrite.
@@ -15,7 +15,7 @@
 **Goal:** prove that a plain RGB webcam + pretrained model + personal calibration can meet accuracy/latency expectations, and choose the vision stack.
 
 **Deliverables:**
-- Python harness: capture, MediaPipe Face Landmarker reference path, candidate gaze models (L2CS-Net-class, lightweight fallback, ETH-XGaze-class), recording + replay tools, metrics report generator.
+- Rust research crate (`heimdall-research`): capture + recording, replay runner, benchmark binaries, metrics report generator. Vision path via `ort`: YuNet-class face detector, candidate ONNX landmark models, candidate gaze models (L2CS-Net-class, lightweight fallback, ETH-XGaze-class), blendshape vs EAR closure signal.
 - Internal replay corpus: ≥ 5 participants (consenting team/friends, diverse conditions per [09 § 4.2](09-evaluation-and-testing.md#42-internal-replay-corpus-local-consent-based)); ≥ 5 h labelled.
 - Prototype 9-point calibration + ridge regressor offline experiment.
 - Blink signal analysis report (blendshape vs EAR, natural blink duration distributions, separation of intentional vs involuntary closures).
@@ -28,7 +28,7 @@
 
 ### M1 — Calibration & pointer prototype
 
-**Goal:** a usable calibration experience and controllable cursor (desktop prototype, Windows dev machine; Python or early Rust core).
+**Goal:** a usable calibration experience and controllable cursor (early Rust desktop prototype on the Windows dev machine).
 
 **Deliverables:**
 - Full calibration protocol implemented: 9-point (12/16 optional), validation, Pass/Warn/Fail reporting, encrypted profile persistence, fingerprint invalidation.
@@ -119,7 +119,7 @@ Likelihood/impact: H/M/L. Status: open/mitigating/closed.
 | R9 | Calibration fatigue/confusion → low acceptance rate | M | M | ≤ 30 s flow, clear instructions, retries, validation feedback, practice sandbox, test with 5–8 users early | M1 participants fail first attempt |
 | R10 | Multi-monitor + mixed DPI complexity | M | M | v1 on-demand per-display calibration, clamp/select heuristics, disarm on layout change, explicit mixed-DPI tests | M3 matrix |
 | R11 | Model/dataset licence forbids redistribution or commercial use | M | H | Licence audit in M0; prefer permissively licensed models or replace; bundle only verified assets; pinned manifest | M0 licence report |
-| R12 | ONNX conversion/inference integration in Rust is painful or slow | M | M | `ort` spike in M0; MediaPipe WASM worker alternative for landmarks; Python reference kept to compare; latency budget has fallback model | M0/M2 feasibility check |
+| R12 | ONNX model acquisition/export or `ort` integration is painful or slow | M | M | `ort` + `nokhwa` spike in M0; prefer models with ONNX artifacts (or one-off external conversion producing pinned ONNX artifacts); manifest hash verification; lighter fallback model if latency is the issue | M0/M2 feasibility check |
 | R13 | Overlay transparency/click-through/topmost issues per OS/webview | M | M | Early M2/M3 spikes; native fallback for reticle rendering (small Rust-drawn window) if webview fails on Linux; self-test at startup | Spike results |
 | R14 | "Custom model" scope creep diverts from interaction work | M | M | ADR-0002; gates in [02 § 8](02-gaze-estimation.md#8-research-appendix--training-our-own-model-m5-conditional); M5 only; roadmap explicitly stages it | Backlog requests; accuracy gate fails |
 | R15 | User expectations mismatch (thinks it fully replaces mouse for everything) | M | M | Docs/onboarding set scope: large targets, short bursts, arm-first; practice sandbox; known-limitations page | Study feedback; support questions |

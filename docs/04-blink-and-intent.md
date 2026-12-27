@@ -14,7 +14,7 @@ The intent subsystem decides **when a click is meant**:
 
 Two per-eye signals from the vision pipeline ([02 § 3.7](02-gaze-estimation.md#37-blink-signal-summary)):
 
-- **Blendshape blink score** `b_L, b_R ∈ [0,1]` (`eyeBlinkLeft/Right` if MediaPipe-based; 0 = open, 1 = closed). Preferred when available: smooth, robust to landmark noise, separates partial closures.
+- **Blendshape blink score** `b_L, b_R ∈ [0,1]` (ARKit-style `eyeBlinkLeft/Right` channels from a blendshape ONNX model when available; 0 = open, 1 = closed). Preferred when available: smooth, robust to landmark noise, separates partial closures.
 - **Geometric EAR** per eye from eye-contour landmarks:
 
 ```

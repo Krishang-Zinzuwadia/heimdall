@@ -102,7 +102,7 @@ Rising back up is hysteretic: improve only after 5 s at a lower load. Log every 
 
 - Counters (exported to diagnostics panel and local logs): `fps_effective`, `stage_ms` percentiles per stage, `frames_dropped_by_reason` (stale, no_face, blurry, low_light, multiple_faces), `samples_rejected_by_reason`, `calibration.predict_ms`, `inject_ms`, `arm_ms`, `degrade_level`, `model_id`.
 - Profiling tools: `tracing`/`puffin` spans on the Rust side; replay harness can run headless with `--profile` and print stage distribution.
-- A repeatable benchmark script (`research/bench.py` or Rust bin `heimdall-bench`) runs the standard replay corpus at fixed settings, outputs JSON (per-stage ms, accuracy, fps), committed as a baseline for regressions in M2+.
+- A repeatable benchmark binary (`heimdall-bench`, in `crates/heimdall-research`) runs the standard replay corpus at fixed settings, outputs JSON (per-stage ms, accuracy, fps), committed as a baseline for regressions in M2+.
 
 ## 9. Testing and acceptance criteria
 

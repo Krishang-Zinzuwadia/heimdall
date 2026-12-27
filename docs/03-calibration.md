@@ -91,7 +91,7 @@ Output: predicted `(u, v)` clamped to [−0.02, 1.02] during fit evaluation, cla
 
 ### 4.2 v2 candidate — small MLP
 
-- Architecture: 19 → 64 → 64 → 2, GELU, dropout 0.1, trained with AdamW on CPU (or in harness), exported to ONNX.
+- Architecture: 19 → 64 → 64 → 2, GELU, dropout 0.1, trained with AdamW on CPU in the Rust research crate (`candle`) and exported to ONNX.
 - Only adopt if it beats ridge by ≥ 15% median error on the internal benchmark without longer calibration.
 - Keep the `ScreenMapping` trait so both are interchangeable; profile records `mapping_kind: "ridge_v1" | "mlp_v1"`.
 

@@ -48,12 +48,12 @@ Frame (RGB)
 ### 3.2 Face detection
 
 - Output: axis-aligned face box + coarse keypoints (eyes, nose, mouth) for landmark ROI.
-- **Candidates:**
+- **Candidates (all ONNX via `ort`):**
   - **YuNet** (OpenCV Zoo) — tiny, fast, permissive license, good at 320×320.
   - **SCRFD**-class — accurate, slightly heavier.
-  - **MediaPipe BlazeFace** — very fast; part of the MediaPipe graph.
-- Default plan: YuNet-class ONNX via `ort` in production; MediaPipe in the Python research harness. Swappable behind `FaceDetector`.
-- **Tracking optimisation:** run full detection every frame in research; in production, run detection every frame at 30 fps if budget allows, otherwise every 2nd–3rd frame with ROI expansion from previous box (vision budget in [08](08-latency-and-performance.md)).
+  - **BlazeFace-class** — very fast; ONNX port available.
+- Default plan: YuNet-class ONNX through a shared Rust `FaceDetector` implementation used identically by the research binaries and the app. Swappable behind the trait.
+- **Tracking optimisation:** run full detection every frame in the benchmark/bake-off; in production, run detection every frame at 30 fps if budget allows, otherwise every 2nd–3rd frame with ROI expansion from previous box (vision budget in [08](08-latency-and-performance.md)).
 - **Face selection:** choose the face with the largest area; if a second face is > 50% of the largest, flag `multiple_faces` (quality penalty) and require the selected face to remain stable for 500 ms before clicks are allowed.
 - **Loss handling:** if no face for > 1.5 s → Controller `Paused` ([01 § 6](01-architecture.md#6-activation-fsm-controller)).
 
@@ -61,13 +61,14 @@ Frame (RGB)
 
 The pipeline needs: eye contour points (for EAR and iris normalisation), iris centres (for gaze features), head pose reference points (nose, chin, eye corners), and eye-closure scores (blendshapes preferred).
 
-- **Option A — MediaPipe Face Landmarker** (478 landmarks incl. iris, 52 ARKit-style blendshapes incl. `eyeBlinkLeft`, `eyeBlinkRight`, `eyeLook*`). Excellent signal quality; Python/C++/JS/WASM builds available; no official Rust binding.
-  - Use in the Python research harness and as the **reference signal** during the model bake-off.
-  - In the Tauri production path, either run MediaPipe Tasks-vision in a dedicated web worker (WASM) feeding the Rust pipeline over IPC, or convert/extract equivalent ONNX models. Evaluate in M0 (see § 8 open experiments).
-- **Option B — ONNX landmark model** (PIPNet / 2D-106 landmark models, or equivalent eye-landmark model) giving eye contours + face outline + iris (iris may come from a separate model or contour geometry).
-- **Option C — pure ONNX face+landmark graph** (single model returning box + 98/106/478 landmarks; blendshapes separate).
+Everything runs in Rust via `ort`:
 
-**Decision status:** interface `LandmarkDetector` hides the choice. Default candidate for the production hot path is **ONNX-based landmarks (Option B/C)** because it keeps the hot path in Rust and avoids IPC; Option A remains the accuracy reference. The M0 bake-off compares error and latency of A vs B/C on the replay corpus.
+- **ONNX landmark model** (PIPNet-class / 2D-106-landmark model, or equivalent eye-landmark model) giving eye contours + face outline + iris (iris may come from a separate small ONNX model or contour geometry).
+- **ONNX face+landmark graph** (single model returning box + 98/106 landmarks; blendshape scores separate) as an alternative candidate.
+- **Eye-closure scores:** an ONNX blendshape model providing ARKit-style `eyeBlinkLeft`/`eyeBlinkRight` channels where a permissively licensed, portably runnable model is available; otherwise closure is derived from EAR (personal thresholds, [04](04-blink-and-intent.md)). The bake-off compares blendshape vs EAR separation.
+- **MediaPipe Face Landmarker** has no official Rust binding and is therefore **not** part of the pipeline or tooling; it may only appear in published-evaluation references, never at runtime.
+
+**Decision status:** the `LandmarkDetector` trait hides the choice. The default candidate is an ONNX landmark model in the Rust hot path; the M0 bake-off compares candidate ONNX landmark models on the replay corpus (error contribution, latency, blendshape availability).
 
 **Head pose:** estimate from 6+ stable landmarks (eye corners, nose, mouth corners, face outline) via `solvePnP` against a generic 3D face model, or a small regression head. Output yaw/pitch/roll and face translation in camera units. Used for:
 
@@ -126,7 +127,7 @@ Quality flags are carried with the sample; the tracker and HUD use them for hint
 
 Two independent signals, combined in [04](04-blink-and-intent.md):
 
-- **Blendshape-based:** `eyeBlinkLeft` / `eyeBlinkRight` in 0–1 (MediaPipe names; if using another landmark model, train/derive equivalent or rely on EAR).
+- **Blendshape-based:** `eyeBlinkLeft` / `eyeBlinkRight` in 0–1 (ARKit-style channel names; from a blendshape ONNX model when available, otherwise rely on EAR).
 - **Geometric EAR:** from 6 eye-contour points per eye:
 
 ```
@@ -186,17 +187,16 @@ The vector is **19 dimensions, indices 0–18**. Eye-closure features are delibe
   - marginal for 24–32 px toolbars (use dwell + precision tactic: settle slowly; or future precision mode),
   - unusable for 10 px icons without zoom.
 
-## 7. Production vs research harness
+## 7. Production vs research pipeline (same Rust code)
 
-| Concern | Research harness (Python) | Production (Rust) |
+| Concern | Research / replay binaries (`heimdall-research`) | Production app |
 | --- | --- | --- |
-| Camera | OpenCV VideoCapture | `nokhwa` (MSMF / AVFoundation / V4L2) |
-| Face/landmarks | MediaPipe Face Landmarker (reference) | ONNX landmark + detector (default), MediaPipe JS in worker (alternative) |
-| Gaze | PyTorch / ONNX Runtime | ONNX Runtime via `ort` (CPU, DirectML, CoreML) |
-| Purpose | Model bake-off, recording/replay, dataset experiments | Shipped hot path |
-| Shared | Model manifest format, feature vector definition, test fixtures, gold metrics ([09](09-evaluation-and-testing.md)) | Same |
+| Frame source | Recorded video / frame sequences | `nokhwa` (MSMF / AVFoundation / V4L2) |
+| Face/landmarks/gaze/blink | Same `heimdall-vision` + `ort` models | Same code and model artifacts |
+| Purpose | Model bake-off, metrics, dataset experiments | Shipped hot path |
+| Shared | Model manifest, feature vector, fixtures, gold metrics ([09](09-evaluation-and-testing.md)) | Same |
 
-The harness must be able to produce the **same GazeSample stream** from a recorded video as production does (within tolerance), so replay benchmarks transfer.
+Because both use the same Rust pipeline code, the replay runner produces the **same `GazeSample` stream** from a recorded video as production does (given the same decoded frames and model) — there is no second implementation to drift. Replay benchmarks therefore transfer directly.
 
 ## 8. Research appendix — training our own model (M5, conditional)
 
@@ -211,13 +211,13 @@ The harness must be able to produce the **same GazeSample stream** from a record
 - **Datasets (evaluation/pretraining candidates; check licences):** GazeCapture (large, mobile/webcam-like, ~1450 participants), MPIIFaceGaze (15 participants, 213k frames), ETH-XGaze (110 participants, extreme head poses), Gaze360 (front-facing subset usable for appearance gaze), EVE (real-world webcam gaze; useful evaluation set). These do not directly match "desktop webcam + screen at 60 cm" — model selection on them is only a proxy.
 - **Most plausible path:** not from-scratch, but **personalisation**: fine-tune a pretrained backbone on the user's own calibration session (few hundred frames) to produce a small user-specific adaptation head (last layer / adapter) stored with the calibration profile. Target: ≥ 20% error reduction over the linear/MLP mapping.
 - **Data needed for a personal adapter:** 9–16 calibration points × ~1 s of frames each ≈ 300–600 frames, with target labels; works only if the calibration UI captures full frames (opt-in) — privacy implications: keep on-device only, discard raw frames after training unless the user opts into keeping the session for their own recalibration.
-- **Model work items:** export pipeline to ONNX with metadata; personalisation training script (PyTorch in harness, export adapter weights to ONNX); on-device inference cost (≤ 5 ms extra); acceptance comparison against the non-personalised pipeline on held-out targets; fallback when adapter training fails.
+- **Model work items:** pinned ONNX artifact + manifest metadata; personalisation of a small adaptation head trained in Rust (`candle`, CPU) on the user's own calibration frames and exported to ONNX; on-device inference cost (≤ 5 ms extra); acceptance comparison against the non-personalised pipeline on held-out targets; fallback when adapter training fails. If training in Rust proves impractical, the research item stays unstarted rather than adding another language.
 - **Do not** plan to train a general gaze model from scratch in this project: data scale, licensing, and compute are not justified versus calibration + personal adaptation.
 
 ## 9. Open experiments / questions for M0
 
 1. L2CS-Net (R18) vs MobileGaze-class vs ETH-XGaze-class: accuracy (calibrated and uncalibrated) and latency on target hardware (CPU-only laptop, integrated GPU, discrete GPU).
-2. Landmark stack: MediaPipe Face Landmarker (reference) vs ONNX landmark models — error contribution, latency, packaging effort, blendshape availability.
+2. Landmark stack: candidate ONNX landmark models vs ONNX face+landmark graphs — error contribution, latency, packaging effort, blendshape availability (and blendshape vs EAR-only separation).
 3. Feature vector ablation: is `iris_l/r`, `gaze_x/y`, or `face_*` adding error? Do we need `feature_version` 2 with camera intrinsics?
 4. Blendshape blink vs EAR-only: separation of voluntary/involuntary closures ([04](04-blink-and-intent.md)).
 5. Face detector cross-demographic recall on the internal test set.

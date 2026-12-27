@@ -57,7 +57,7 @@ Let `e_i` be the angular difference between the predicted gaze ray/point and gro
 ### 4.2 Internal replay corpus (local, consent-based)
 
 - **Recording format:** video (H.264/VP9, 30 fps, original resolution) + `session.json` with ground-truth timeline: target screen points shown and when, display geometry/scale, camera name, conditions metadata (lighting, eyewear, distance), participant pseudonymous id, consent flag, any instructed gestures (blink attempts with expected intent).
-- **Tooling:** research harness records; the Rust replay runner consumes the same files (decode via `ffmpeg`-less crates or OpenCV in harness; for CI use pre-extracted frame sequences or the harness pipeline for vision-level goldens).
+- **Tooling (all Rust):** `heimdall-research` records (camera capture via `nokhwa`, video encode/decode via `video-rs`/`ffmpeg-next`, or PNG frame sequences for small fixtures); the replay runner consumes the same files through the same `heimdall-vision` pipeline. For CI, use pre-extracted frame sequences for vision-level goldens.
 - **Storage:** recordings stay in the team's consenting-device storage (never in git); small synthetic/synthetic-derived fixtures only in `fixtures/`. Delete on participant request; documented consent text says exactly what is recorded, where it stays, and how to delete.
 - **Scenarios to cover:** normal lighting; dim; bright/backlit; glasses (with/without reflections); no glasses; contacts; head pose ±20° yaw / ±15° pitch / ±10° roll; distance 45/60/80 cm; built-in and external 720p/1080p cams; 24″/27″/laptop displays; 1 and 2 monitors; Windows/macOS/Linux; 5+ diverse participants (skin tone, age, facial hair, makeup).
 
@@ -67,7 +67,7 @@ For unit and property tests, generate `GazeSample`/event sequences directly: per
 
 ## 5. Replay harness and goldens
 
-- **Replay runner:** feeds recorded video through either the Python harness (vision research) or the Rust pipeline in `--replay` mode (integration). Deterministic: fixed timestamps from the recording, no wall-clock dependence; output JSON of all metrics + event log.
+- **Replay runner:** `heimdall-replay` feeds recorded video through the same Rust `heimdall-vision` + `heimdall-core` pipeline the app uses (replay mode). Deterministic: fixed timestamps from the recording, no wall-clock dependence; output JSON of all metrics + event log.
 - **Golden metrics:** for each fixture/replay, store expected metric ranges in `fixtures/goldens/*.json` (not exact equality — ranges with tolerances; exact for pure-logic cases). CI fails on regression beyond tolerance (e.g., calibration median error +10% or absolute +0.2°; hit rate −3 pts; jitter +1 px; latency +10%).
 - **Event-log comparison:** for scripted scenarios, compare the intent/injection event sequence to an expected sequence (e.g., `[dwell_start, dwell_complete, click(left)]`).
 - **Model bake-off harness:** runs candidate models over the corpus, produces the comparison table required for [02 § 9](02-gaze-estimation.md#9-open-experiments--questions-for-m0) and [M0 exit criteria](#8-acceptance-gates-per-milestone).
@@ -125,7 +125,7 @@ Each gate must pass to proceed (or be explicitly waived with a recorded reason).
 | Model/licence report | candidates, licences, redistribution status, ONNX export feasibility |
 | Replay recording format + harness working | ≥ 5 h of labelled corpus recorded with consent |
 
-### M1 — Calibration & pointer prototype (Python or early Rust)
+### M1 — Calibration & pointer prototype (early Rust)
 
 | Criterion | Target |
 | --- | --- |
@@ -188,7 +188,7 @@ Each gate must pass to proceed (or be explicitly waived with a recorded reason).
 ## 10. Regression workflow
 
 1. Every bug fix adds a failing test first (unit/replay/property) where feasible.
-2. Goldens live with fixtures; CI runs unit + property + replay (Python or Rust replay runner on small fixtures).
+2. Goldens live with fixtures; CI runs unit + property + replay (`heimdall-replay` on small fixtures).
 3. HIL matrix run manually per milestone and before releases; results recorded in a checklist.
 4. Model or calibration changes require re-running the bake-off metrics and updating goldens with a documented justification.
 5. Performance baseline JSON committed; CI warns on > 10% regressions.
