@@ -12,3 +12,6 @@ Thumbs.db
 /fixtures/recordings/
 *.enc
 /recordings/
+
+# Local agent/tooling state
+.commandcode/
