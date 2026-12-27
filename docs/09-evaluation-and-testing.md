@@ -51,7 +51,7 @@ Let `e_i` be the angular difference between the predicted gaze ray/point and gro
 ### 4.1 Public datasets (model evaluation only)
 
 - **EVE** — real-world webcam gaze dataset; useful for evaluating appearance models under realistic webcam conditions.
-- **MPIIFaceGaze / ETH-XGaze / Gaze360 / GazeCapture** — model selection/training benchmarks; not representative of EyeSpy's exact setup (desktop + calibration regression).
+- **MPIIFaceGaze / ETH-XGaze / Gaze360 / GazeCapture** — model selection/training benchmarks; not representative of Heimdall's exact setup (desktop + calibration regression).
 - **Restrictions:** verify license for each model/dataset before shipping anything derived; research-only datasets/models stay in the research harness.
 
 ### 4.2 Internal replay corpus (local, consent-based)
@@ -86,7 +86,7 @@ For unit and property tests, generate `GazeSample`/event sequences directly: per
 | Interaction | dwell, long blink, wink (optional), mouse preempt, foreground change, Esc |
 | Physical modifiers | none, Shift held, Ctrl held (must never leak), 3rd-key combos (Win+Ctrl+D etc.) |
 
-Automation where possible: pointer position probes via platform APIs, screen capture of overlay, synthetic input generation (separate from EyeSpy's injector); hotkey simulation via OS-level test drivers or hardware macro where hooks require it.
+Automation where possible: pointer position probes via platform APIs, screen capture of overlay, synthetic input generation (separate from Heimdall's injector); hotkey simulation via OS-level test drivers or hardware macro where hooks require it.
 
 ## 7. Human study protocol
 

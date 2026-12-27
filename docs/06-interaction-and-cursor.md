@@ -124,13 +124,13 @@ A separate transparent, click-through, always-on-top, non-focus-stealing window 
 
 | Input | Policy (default) | Config |
 | --- | --- | --- |
-| **Physical mouse / touchpad movement** | If the OS cursor is moved by a source other than EyeSpy by > `mouse_preempt_px` (15 px) while in `Tracking`: pause gaze pointer control for `mouse_preempt_cooldown_ms` (1500 ms), show "Mouse override" hint, keep session armed. Pointer follows the physical mouse while overridden. Resume gaze control after the cooldown if the mouse is idle. Any pending dwell/blink is canceled. | `mouse_preempt_px`, `mouse_preempt_cooldown_ms`, `mouse_override = "suspend" | "disarm" | "ignore"` |
+| **Physical mouse / touchpad movement** | If the OS cursor is moved by a source other than Heimdall by > `mouse_preempt_px` (15 px) while in `Tracking`: pause gaze pointer control for `mouse_preempt_cooldown_ms` (1500 ms), show "Mouse override" hint, keep session armed. Pointer follows the physical mouse while overridden. Resume gaze control after the cooldown if the mouse is idle. Any pending dwell/blink is canceled. | `mouse_preempt_px`, `mouse_preempt_cooldown_ms`, `mouse_override = "suspend" | "disarm" | "ignore"` |
 | **Physical mouse click** | Same as movement: preempt + cancel pending gesture; the physical click proceeds untouched. | — |
 | **Keyboard typing** | Does not disturb tracking. An `Esc` key press disarms (consumed). Chord re-press disarms. Other keys unaffected. | — |
 | **Scrolling (wheel)** | Physical wheel → preempt like mouse movement. | — |
 | **Touch input** | Treated like mouse (movement/click preempt). | — |
 
-**Why preempt instead of ignore:** the OS has one cursor; if both EyeSpy and the user move it, they fight. A short suspend is predictable. A mouse move does **not** disarm — the user may want to use the mouse briefly and then return to gaze.
+**Why preempt instead of ignore:** the OS has one cursor; if both Heimdall and the user move it, they fight. A short suspend is predictable. A mouse move does **not** disarm — the user may want to use the mouse briefly and then return to gaze.
 
 ## 7. Interaction state machine (pointer + guards)
 

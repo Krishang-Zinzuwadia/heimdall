@@ -1,6 +1,6 @@
 # 12 — Build Execution Plan (Phases 1–5)
 
-This is the implementation roadmap used to build EyeSpy. It maps the architecture docs into four delivery phases plus a final verification phase.
+This is the implementation roadmap used to build Heimdall. It maps the architecture docs into four delivery phases plus a final verification phase.
 
 **Rule for execution:** Phases 1–4 contain **no tests** (`#[test]`, property tests, integration tests). All tests are written in **Phase 5**, which is end-to-end verification and test coverage of the whole product. Each phase is delivered as one batch PR covering that phase's issues (5+ issues per PR).
 
@@ -45,7 +45,7 @@ Issues:
 14. Headless app CLI + simulation runner: arm/track/click pipeline end to end without UI
 15. Blink setup routine: per-user threshold calibration state machine
 
-**Exit criteria:** `eyespyd`/CLI can arm, run a simulated (and optional camera) session, execute calibration, and inject real pointer/click actions on Windows; no tests yet.
+**Exit criteria:** `heimdall`/CLI can arm, run a simulated (and optional camera) session, execute calibration, and inject real pointer/click actions on Windows; no tests yet.
 
 ## Phase 3 — Desktop App & UX
 

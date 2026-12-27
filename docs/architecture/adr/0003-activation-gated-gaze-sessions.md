@@ -4,7 +4,7 @@
 Proposed
 
 ## Context
-The user specified that EyeSpy should activate only when a key switch/chord is pressed (e.g., `Ctrl+Win`, possibly customizable, with `Fn+Win` as an idea), and that eye tracking should run only while active. Forces:
+The user specified that Heimdall should activate only when a key switch/chord is pressed (e.g., `Ctrl+Win`, possibly customizable, with `Fn+Win` as an idea), and that eye tracking should run only while active. Forces:
 - Privacy: a camera that is always watching is unacceptable for a desktop utility; gaze is biometric-adjacent data.
 - Battery/performance: continuous capture/inference is wasteful; disarmed state should be idle.
 - Safety/Midas touch: looking is not clicking; limiting tracking/clicking to an intentional armed session removes most accidental input scenarios.
@@ -15,11 +15,11 @@ The user specified that EyeSpy should activate only when a key switch/chord is p
 ## Decision
 Adopt an explicit **gaze session** model:
 - Tracking, camera access, inference, pointer movement, and click injection exist only while a session is armed. In `Disarmed`, the camera is closed and no inference runs — a hard, tested invariant.
-- Activation is a user-configurable keyboard chord detected via a low-level hook/tap/raw-events mechanism, supporting modifier-only chords. Platform defaults: `Ctrl+Win` (Win suppressed) on Windows, `Ctrl+Option+Space` on macOS, `Ctrl+Alt+Space` on X11; always customizable with a non-modifier chord fallback and a tray/CLI (`eyespy toggle`) path.
+- Activation is a user-configurable keyboard chord detected via a low-level hook/tap/raw-events mechanism, supporting modifier-only chords. Platform defaults: `Ctrl+Win` (Win suppressed) on Windows, `Ctrl+Option+Space` on macOS, `Ctrl+Alt+Space` on X11; always customizable with a non-modifier chord fallback and a tray/CLI (`heimdall toggle`) path.
 - Activation mode defaults to **toggle**; **hold** (push-to-arm) is available with platform-specific caveats; latch with idle auto-disarm is optional.
 - Modifier-only chords fire on **clean release** (no third key, all members released), which both prevents collisions with `Ctrl+Win+<key>` shell shortcuts and guarantees chord modifiers are physically up before tracking/clicks. Chords with a key fire on the key press edge; key events are suppressed so they do not reach the focused app. Arm completes only after all chord keys are released; the injector re-checks physical modifier state before every click.
 - Disarm is always reachable (chord, `Esc` consumed while armed, tray, CLI, face-lost timeout, lock/sleep, camera unplug, display change, fault) and immediately invalidates all in-flight input via the session epoch; camera release happens ≤ 1 s.
-- Wayland: activation via compositor shortcut → external `eyespy toggle` (no in-app global grab), documented as a platform limit.
+- Wayland: activation via compositor shortcut → external `heimdall toggle` (no in-app global grab), documented as a platform limit.
 
 ## Consequences
 **Positive**

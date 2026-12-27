@@ -2,20 +2,20 @@
 
 ## 1. Purpose of this document set
 
-These docs specify **EyeSpy**, a cross-platform desktop application that lets a person point and click with their eyes using a plain RGB webcam, activated only while a keyboard chord is held or toggled on.
+These docs specify **Heimdall**, a cross-platform desktop application that lets a person point and click with their eyes using a plain RGB webcam, activated only while a keyboard chord is held or toggled on.
 
 The docs are implementation-ready: each subsystem has defined inputs/outputs, state machines, default parameters, failure handling, and acceptance criteria. They are written to be edited — when an experiment contradicts an assumption, update the relevant doc and note the decision.
 
 ## 2. Product summary
 
-EyeSpy adds a temporary **gaze session** to the desktop:
+Heimdall adds a temporary **gaze session** to the desktop:
 
 1. The user presses the activation chord (default `Ctrl+Win`; fully customizable, with a non-modifier fallback like `Ctrl+Alt+Space`).
-2. EyeSpy opens the camera, waits for a face lock, and begins moving the desktop pointer toward where the user looks.
+2. Heimdall opens the camera, waits for a face lock, and begins moving the desktop pointer toward where the user looks.
 3. The user clicks by either **dwelling** on a target (default 700 ms) or performing an **intentional long blink** (default ≥ 450 ms).
 4. The user presses the chord again (or `Esc`) to disarm. The camera closes, the overlay disappears, and no tracking runs.
 
-While disarmed, EyeSpy is inert: no camera handle, no frames, no inference, no pointer movement, no injected input.
+While disarmed, Heimdall is inert: no camera handle, no frames, no inference, no pointer movement, no injected input.
 
 ## 3. Why software around a model (not a model from scratch)
 
@@ -55,7 +55,7 @@ Custom ML is therefore limited in v1 to **optional, small, user-specific classif
 - Dwell-to-click and intentional-blink-to-click; optional right-click gesture (off by default).
 - Minimal overlay: reticle, dwell progress ring, state hints (tracking, no face, calibration prompt, armed).
 - Cross-platform architecture and adapters: Windows 10/11 and macOS 13+ first-class; Linux X11 supported; Linux Wayland best-effort with documented limits.
-- Config file + settings UI; calibration UI; tray/menu-bar presence; local channels for external triggers (`eyespy toggle`).
+- Config file + settings UI; calibration UI; tray/menu-bar presence; local channels for external triggers (`heimdall toggle`).
 - Local-only processing, no network requirement, privacy controls and delete-all-data.
 
 ### Out of scope for v1 (tracked in [11 — Roadmap](11-roadmap-and-risks.md))
@@ -96,7 +96,7 @@ Custom ML is therefore limited in v1 to **optional, small, user-specific classif
         └───────┬───────┘                          │
                 │ chord events                     ▼
         ┌───────▼─────────────────────────────────────────────────────┐
-        │                      EyeSpy app (local)                     │
+        │                      Heimdall app (local)                     │
         │  Controller ─ Camera ─ Vision ─ Calibration ─ Tracker       │
         │      │                     │         │          │           │
         │      ▼                     ▼         ▼          ▼           │
@@ -149,7 +149,7 @@ Detailed definitions and test procedure are in [09 — Evaluation & Testing](09-
 
 | Term | Meaning |
 | --- | --- |
-| **Gaze session** | The period during which EyeSpy is armed and may capture/track/inject. |
+| **Gaze session** | The period during which Heimdall is armed and may capture/track/inject. |
 | **Armed / DISARMED** | Whether a gaze session is active. Disarmed means camera closed and no tracking. |
 | **Chord** | The key combination that toggles/arms a session. |
 | **Arming** | Transition state: opening camera, waiting for face lock and chord release. |

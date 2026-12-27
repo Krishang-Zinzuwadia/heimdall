@@ -1,6 +1,6 @@
 # 07 — Platform Integration
 
-Platform adapters live in `eyespy-platform`, one module per OS, behind the traits from [01 § 4.3](01-architecture.md#43-interfaces--seams). Feature parity is tiered:
+Platform adapters live in `heimdall-platform`, one module per OS, behind the traits from [01 § 4.3](01-architecture.md#43-interfaces--seams). Feature parity is tiered:
 
 - **Tier 1 (must):** Windows 10/11, macOS 13+.
 - **Tier 2 (should):** Linux X11.
@@ -30,7 +30,7 @@ Reference development platform: Windows (the current dev machine). Each mileston
 - Fallback: if the hook cannot be installed (rare; security software), use `RegisterHotKey` for the key-chord variant and surface a clear message; modifier-only chords are unavailable in that mode.
 - Limitations to document and test:
   - Low-level hooks are system-wide but can be observed by anti-cheat/EDR; some games/anti-cheat may block or flag them. Out of scope to support protected games; do not install hooks selectively by process.
-  - Elevated (admin) windows: hook callbacks still receive events for most cases, but injected input cannot reach a higher-integrity window (UIPI). Document: "clicks won't land in administrator/elevated windows unless EyeSpy runs as administrator"; optional Settings link to relaunch elevated (not automatic; shows trade-off).
+  - Elevated (admin) windows: hook callbacks still receive events for most cases, but injected input cannot reach a higher-integrity window (UIPI). Document: "clicks won't land in administrator/elevated windows unless Heimdall runs as administrator"; optional Settings link to relaunch elevated (not automatic; shows trade-off).
   - Secure desktop (UAC, lock screen, Ctrl+Alt+Del): no input.
   - Sticky Keys / Filter Keys: our synthetic cleanup must not corrupt OS accessibility state; restore modifier state with explicit key-up only if a synthetic key-down was sent; test with Sticky Keys on.
 - Watchdog: the hook thread heartbeats every 100 ms; if missed while armed, Controller disarms.
@@ -86,7 +86,7 @@ Reference development platform: Windows (the current dev machine). Each mileston
 
 - TCC permission can be revoked at any time; the event tap gets disabled → immediate disarm.
 - If the app is rebuilt/re-signed with a different identity, TCC permissions reset; production builds must keep a stable signing identity.
-- Secure Input (password fields): secure input blocks keyboard event taps from seeing keystrokes, so the activation chord may not be detected while a password field holds secure input focus. Synthetic mouse clicks still work, but EyeSpy should disarm when secure input becomes active to avoid stray clicks near prompts (verify `IsSecureEventInputEnabled` detection in M3). Tray/CLI disarm remain available. Document this limit for users.
+- Secure Input (password fields): secure input blocks keyboard event taps from seeing keystrokes, so the activation chord may not be detected while a password field holds secure input focus. Synthetic mouse clicks still work, but Heimdall should disarm when secure input becomes active to avoid stray clicks near prompts (verify `IsSecureEventInputEnabled` detection in M3). Tray/CLI disarm remain available. Document this limit for users.
 - Cannot suppress modifier flag changes for other apps in hold mode; mitigated by per-event flags cleared on synthetic mouse events.
 
 ## 4. Linux X11
@@ -124,7 +124,7 @@ Wayland deliberately does not allow arbitrary global grabs or pointer injection.
 
 | Function | Wayland approach | Status |
 | --- | --- | --- |
-| Activation | User binds a compositor/desktop shortcut to `eyespy toggle` (CLI over local IPC). GNOME: Settings → Keyboard → Custom Shortcuts; KDE: System Settings → Shortcuts → Custom. Optional `xdg-desktop-portal` `GlobalShortcuts` portal where available (KDE/GNOME newer versions, user consent dialog). | Supported, via external trigger |
+| Activation | User binds a compositor/desktop shortcut to `heimdall toggle` (CLI over local IPC). GNOME: Settings → Keyboard → Custom Shortcuts; KDE: System Settings → Shortcuts → Custom. Optional `xdg-desktop-portal` `GlobalShortcuts` portal where available (KDE/GNOME newer versions, user consent dialog). | Supported, via external trigger |
 | Gesture suppression while armed (Esc) | Cannot grab globally; the compositor shortcut toggles again to disarm; tray Stop works. Do not claim Esc is consumed. | Limited |
 | Pointer move/click | Options: (a) `xdg-desktop-portal` RemoteDesktop + ScreenCast portal session: `NotifyPointerMotion`, `NotifyPointerButton` — user consents via portal dialog; limited to portal-managed; latency acceptable? validate. (b) optional helper using `/dev/uinput` via `ydotool`-style daemon (requires udev rule/root setup, separate opt-in package, not bundled); (c) unsupported. | Best effort (a), opt-in (b) |
 | Overlay | `wlr-layer-shell` on wlroots compositors (sway, Hyprland, etc.); GNOME/Mutter has no layer-shell → no reticle overlay (HUD via tray/notifications) | wlroots yes; GNOME no |
@@ -153,7 +153,7 @@ Wayland deliberately does not allow arbitrary global grabs or pointer injection.
 Per-platform first-run wizard (in settings UI):
 
 1. Camera: explain purpose ("only opened while a gaze session is active"), request/preflight; on failure show OS-specific instructions + deep link.
-2. Global chord: Windows/macOS explain hook/permission; macOS opens System Settings → Privacy & Security → Accessibility (+ Input Monitoring) with instructions and a "Re-check" button; explicit copy: "EyeSpy needs this to detect your activation shortcut and to move the pointer/click. It only acts while a session is armed."
+2. Global chord: Windows/macOS explain hook/permission; macOS opens System Settings → Privacy & Security → Accessibility (+ Input Monitoring) with instructions and a "Re-check" button; explicit copy: "Heimdall needs this to detect your activation shortcut and to move the pointer/click. It only acts while a session is armed."
 3. Calibration: run full calibration ([03](03-calibration.md)).
 4. Blink setup: run guided blink profile ([04 § 8](04-blink-and-intent.md#8-per-user-blink-setup)).
 5. Practice: an in-app sandbox (big buttons) to try arm → dwell → long blink → disarm, showing what feedback looks like.
@@ -162,8 +162,8 @@ Permission loss while running: detect on arm and via OS callbacks; if lost while
 
 ## 8. Security of IPC and IPC surface
 
-- Local IPC only: Windows named pipe `\\.\pipe\eyespy-<user-sid-hash>` with user-only DACL; macOS/Linux Unix domain socket in user-private dir (`$XDG_RUNTIME_DIR/eyespy.sock`, mode 0600) and socket directory 0700; verify peer UID via `SO_PEERCRED` / `LOCAL_PEERCRED` where available (same user only).
-- Commands: `toggle`, `arm`, `disarm`, `status`, `calibrate`, `recalibrate`, `shutdown`. No arbitrary config mutation over IPC except via the UI path; no "move pointer" or "click" commands exposed to IPC (prevents other local processes using EyeSpy as an input injector).
+- Local IPC only: Windows named pipe `\\.\pipe\heimdall-<user-sid-hash>` with user-only DACL; macOS/Linux Unix domain socket in user-private dir (`$XDG_RUNTIME_DIR/heimdall.sock`, mode 0600) and socket directory 0700; verify peer UID via `SO_PEERCRED` / `LOCAL_PEERCRED` where available (same user only).
+- Commands: `toggle`, `arm`, `disarm`, `status`, `calibrate`, `recalibrate`, `shutdown`. No arbitrary config mutation over IPC except via the UI path; no "move pointer" or "click" commands exposed to IPC (prevents other local processes using Heimdall as an input injector).
 - No network listeners. Updater uses signed manifests.
 - Tauri: restrict commands exposed to the webview to the minimum; CSP; no remote content loaded; overlay webview runs only local assets.
 

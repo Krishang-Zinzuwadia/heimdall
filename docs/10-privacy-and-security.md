@@ -2,7 +2,7 @@
 
 ## 1. Principles
 
-1. **Local-only by default.** EyeSpy works offline; there is no account, no cloud, no telemetry, no analytics SDK. The core makes no network requests; only the updater (explicit/scheduled check) and optional signed model download use the network.
+1. **Local-only by default.** Heimdall works offline; there is no account, no cloud, no telemetry, no analytics SDK. The core makes no network requests; only the updater (explicit/scheduled check) and optional signed model download use the network.
 2. **Camera is consent-gated.** The camera is open only during an armed session (`Arming`, `Calibrating`, `Tracking`, `Paused`) and closed otherwise. The user triggers it with a physical keyboard chord, tray click, or CLI command — never by gaze, voice, or the app itself.
 3. **Data minimisation.** Raw frames are transient in-memory buffers, never written to disk by default, never sent to the UI/webview. Only derived calibration coefficients and user settings persist.
 4. **User control.** One action deletes all stored data; calibration and blink profiles can be viewed (diagnostics summary) and deleted individually; debug recording is opt-in with a persistent indicator.
@@ -19,7 +19,7 @@
 | Calibration profile (coefficients, feature stats, display geometry, camera id, validation metrics) | `<data-dir>/profiles/default/calibration.json.enc` encrypted with OS keystore key | Until deleted/overwritten | Yes | No |
 | Blink intent profile (thresholds, baselines, test stats) | `intent.json.enc` | Until deleted/overwritten | Yes | No |
 | Config (hotkey, preferences) | `config.toml` | Until edited | Yes | No |
-| Logs (state transitions, error codes, durations, drop reasons; **no coordinates, no frames, no key content**) | `logs/eyespy.log` (5 × 2 MB rotation) | Rotated | Yes | No |
+| Logs (state transitions, error codes, durations, drop reasons; **no coordinates, no frames, no key content**) | `logs/heimdall.log` (5 × 2 MB rotation) | Rotated | Yes | No |
 | Diagnostics export | User-initiated JSON (counters, timings, model ids, calibration validation metrics) | One-off file | User-chosen path | Only if user shares it |
 | Crash reports | Off by default; if enabled, user reviews before send; no frames/gaze/keys | One-off | Opt-in | Opt-in only |
 | Update check | Version request to update server (opt-in/auto) | Request log on server | n/a | IP + version only |
@@ -28,10 +28,10 @@
 
 ## 3. Legal and compliance notes (not legal advice)
 
-- **Gaze data and face landmarks** are likely **biometric data** under the GDPR (Art. 4(14), Art. 9) when processed to uniquely identify a person; EyeSpy does not identify users, but gaze/look patterns can be sensitive (health, attention). Treat as special-category-adjacent: explicit consent for any recording/study, privacy notice, local-only processing, deletion rights.
+- **Gaze data and face landmarks** are likely **biometric data** under the GDPR (Art. 4(14), Art. 9) when processed to uniquely identify a person; Heimdall does not identify users, but gaze/look patterns can be sensitive (health, attention). Treat as special-category-adjacent: explicit consent for any recording/study, privacy notice, local-only processing, deletion rights.
 - **BIPA (Illinois)** and similar US state laws (Texas CUBI, Washington My Health My Data) cover biometric identifiers/information; local-only processing without identification and without transmission may reduce scope but obligations around consent/retention notices can still apply if a business deploys it. Product docs should state clearly: processing is local, no biometric data is transmitted, calibration profiles are deletable.
 - **App stores:** privacy labels ("Data not collected"), camera usage description, accessibility permission justification. macOS: `NSCameraUsageDescription`; Windows: no manifest declaration needed but privacy settings link.
-- **Workplace/school use:** user guide should warn that monitoring or requiring EyeSpy on employees/students may create legal obligations (notice/consent, works council etc.). Do not build covert/remote features.
+- **Workplace/school use:** user guide should warn that monitoring or requiring Heimdall on employees/students may create legal obligations (notice/consent, works council etc.). Do not build covert/remote features.
 - **Children:** not targeted; no age-gated accounts exist; docs can note it is not directed at children.
 - **Open-source licences:** models/datasets may be research-only or non-commercial; audit before shipping or redistributing; include third-party notices. Gaze model licences must be compatible with distribution.
 
@@ -48,11 +48,11 @@
 
 | # | Threat | Vector | Mitigation | Residual risk |
 | --- | --- | --- | --- | --- |
-| T1 | Another local process uses EyeSpy to move the mouse/click | Local IPC abuse | IPC user-only ACL + peer-uid check; only `toggle/arm/disarm/status/calibrate` commands, **no move/click commands**; actuator lives in-process | Low: process running as the same user could call OS APIs directly anyway; EyeSpy adds no new capability |
+| T1 | Another local process uses Heimdall to move the mouse/click | Local IPC abuse | IPC user-only ACL + peer-uid check; only `toggle/arm/disarm/status/calibrate` commands, **no move/click commands**; actuator lives in-process | Low: process running as the same user could call OS APIs directly anyway; Heimdall adds no new capability |
 | T2 | Malicious process reads calibration/gaze data | Files/logs/IPC | Encryption at rest via OS keystore; user-only ACL (0700 data dir); logs exclude gaze coordinates; no sample traces by default | Same-user malware can access keystore in some cases (DPAPI user scope); acceptable local threat model |
 | T3 | Remote attacker | Network | No listening sockets; updater signed; no remote content in webview; CSP; no telemetry | Update supply chain (T7) |
 | T4 | Camera activated without user action ("camera creep") | Bug or malicious trigger | Hard state gate; single camera opener; epoch invariants; tray/HUD indicator; camera-open probe tests in CI; no auto-arm on start/update/resume | Low (tested invariant) |
-| T5 | False/forced clicks on dangerous UI (e.g., "Delete", "Send", password prompts) | Involuntary blink, drift, ray error | Arm gating + grace + spatial/cooldown guards + chord-release + no-auto-repeat rule; clicks are atomic; user must arm deliberately; docs advise not to arm while hovering destructive controls? (the user controls aim; guards reduce accidents) | Medium: gaze error means a click may land on the wrong nearby element. User-facing warning: "EyeSpy is not a precision device; verify before clicking destructive actions." |
+| T5 | False/forced clicks on dangerous UI (e.g., "Delete", "Send", password prompts) | Involuntary blink, drift, ray error | Arm gating + grace + spatial/cooldown guards + chord-release + no-auto-repeat rule; clicks are atomic; user must arm deliberately; docs advise not to arm while hovering destructive controls? (the user controls aim; guards reduce accidents) | Medium: gaze error means a click may land on the wrong nearby element. User-facing warning: "Heimdall is not a precision device; verify before clicking destructive actions." |
 | T6 | Spoofing the user's face (video replay, photo, another person) to drive clicks while armed | Physical or screen-presented face | Activation requires the physical keyboard chord (attacker at the device already has control); calibration is per setup; no anti-spoof liveness in v1 (noted as limitation; add blink-liveness check if remote-trigger features are ever added) | Low in local threat model; revisit if remote activation ever exists |
 | T7 | Supply-chain compromise (models, dependencies, updates) | Tampered ONNX file, dependency CVE, unsigned update | Models verified against SHA-256 manifest; pinned dependency versions + audit; signed releases + signed update manifests; no dynamic model loading from untrusted paths; model directory permissions | Medium standard software risk |
 | T8 | Permission abuse / over-broad request | macOS Accessibility is powerful | Request only when hotkey feature is used; explain in UI; no keylogging beyond chord detection (we inspect only configured chord keys, Esc, modifier state; other key contents are not logged or stored); code review of tap callback; no keyboard history buffers | Low–Medium (permission is inherently powerful; open-source build helps trust) |
@@ -80,7 +80,7 @@
 
 ## 6. Storage security
 
-- Data directory created with user-only permissions (Windows %APPDATA%\EyeSpy ACL current user only; macOS `~/Library/Application Support/EyeSpy` 0700; Linux `~/.local/share/eyespy` 0700).
+- Data directory created with user-only permissions (Windows %APPDATA%\Heimdall ACL current user only; macOS `~/Library/Application Support/Heimdall` 0700; Linux `~/.local/share/heimdall` 0700).
 - Calibration/intent profiles encrypted with AEAD (ChaCha20-Poly1305 or AES-256-GCM) using a random key stored in the OS keystore:
   - Windows: DPAPI (per-user) or Windows Credential Manager;
   - macOS: Keychain item (app-specific, `kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly` note: no iCloud sync);

@@ -4,7 +4,7 @@
 Proposed
 
 ## Context
-EyeSpy must be a cross-platform desktop app with a real-time per-frame pipeline that touches camera capture, OS-level keyboard hooks, pointer movement, click injection, and a transparent click-through overlay. The project decision is to implement the whole thing in **Rust only** — application, vision pipeline, OS adapters, research/replay/benchmark tools, and CLI — with no Python or other runtime in the repo or shipped product.
+Heimdall must be a cross-platform desktop app with a real-time per-frame pipeline that touches camera capture, OS-level keyboard hooks, pointer movement, click injection, and a transparent click-through overlay. The project decision is to implement the whole thing in **Rust only** — application, vision pipeline, OS adapters, research/replay/benchmark tools, and CLI — with no Python or other runtime in the repo or shipped product.
 
 Requirements/forces:
 - Low-latency, allocation-controlled pipeline with thread isolation from UI (see docs/08-latency-and-performance.md).
@@ -15,12 +15,12 @@ Requirements/forces:
 
 ## Decision
 Build the app as a **Tauri 2 application** with an **all-Rust workspace** and a **minimal TypeScript/React webview UI**:
-- `eyespy-core` — pure domain logic (FSMs, tracker, calibration math, intent), no I/O.
-- `eyespy-config` — config schema, validation, encrypted calibration/intent profiles.
-- `eyespy-vision` — camera capture (`nokhwa`) and ONNX Runtime inference (`ort`) for face detection, landmarks/iris, gaze, blink; model manifest and preprocessing.
-- `eyespy-platform` — per-OS adapters for hotkeys, pointer/click injection, overlay window glue, displays, permissions.
-- `eyespy-app` — Controller wiring, tray, local IPC/CLI, logging.
-- `eyespy-research` — Rust binaries/crates for recording, replay, model bake-offs, benchmarks, and metrics reports, sharing `eyespy-core`/`eyespy-vision` with the app (not shipped in the installer).
+- `heimdall-core` — pure domain logic (FSMs, tracker, calibration math, intent), no I/O.
+- `heimdall-config` — config schema, validation, encrypted calibration/intent profiles.
+- `heimdall-vision` — camera capture (`nokhwa`) and ONNX Runtime inference (`ort`) for face detection, landmarks/iris, gaze, blink; model manifest and preprocessing.
+- `heimdall-platform` — per-OS adapters for hotkeys, pointer/click injection, overlay window glue, displays, permissions.
+- `heimdall-app` — Controller wiring, tray, local IPC/CLI, logging.
+- `heimdall-research` — Rust binaries/crates for recording, replay, model bake-offs, benchmarks, and metrics reports, sharing `heimdall-core`/`heimdall-vision` with the app (not shipped in the installer).
 - The web frontend is used only for settings, calibration wizard, first-run permissions, and the overlay HUD (reticle/dwell/status), fed by throttled (~30 Hz) state updates; it never participates in the hot path. It is the only non-Rust code in the project and exists because Tauri renders with a system webview.
 - No Python anywhere: no Python runtime, scripts, notebooks, or research harness.
 

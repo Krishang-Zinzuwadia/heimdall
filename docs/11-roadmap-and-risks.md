@@ -44,7 +44,7 @@
 **Goal:** the product as an armable session — hotkey gate, dwell and long-blink clicks, safety guards, prototype UI shell.
 
 **Deliverables:**
-- Rust workspace scaffolding (`eyespy-core`, `-config`, `-vision`, `-platform`, `-app`), Tauri app with tray, settings, overlay.
+- Rust workspace scaffolding (`heimdall-core`, `-config`, `-vision`, `-platform`, `-app`), Tauri app with tray, settings, overlay.
 - Windows platform adapters: low-level chord hook (clean release, Win suppression, Esc consumption, physical modifier mask), `SendInput` pointer/click, overlay window, foreground-change hook, camera capture (`nokhwa` or chosen crate), ONNX vision pipeline (chosen models from M0).
 - Controller activation FSM + epoch guards; Camera lifecycle; privacy invariants; crash-safe disarm.
 - IntentEngine: dwell + long-blink click, spatial/guard rules, cooldown, re-arm, mouse preemption; per-user blink setup.
@@ -61,7 +61,7 @@
 **Deliverables:**
 - macOS adapter: CGEventTap (Accessibility/Input Monitoring), CGEvent pointer/click with flags cleared, NSPanel overlay, TCC checks/revocation, permissions wizard, notarized app.
 - Linux X11 adapter: XGrabKey key chords (default `Ctrl+Alt+Space`), XTest, overlay, XRandR/display handling, AppImage/deb.
-- Wayland spike: portal RemoteDesktop + `eyespy toggle` compositor shortcut; go/no-go; documented limitations; UI adjustments.
+- Wayland spike: portal RemoteDesktop + `heimdall toggle` compositor shortcut; go/no-go; documented limitations; UI adjustments.
 - Multi-monitor calibration on-demand; mixed-DPI handling; display-change disarm.
 - Settings UI complete (chord recorder, modes, thresholds), first-run wizard, practice sandbox, diagnostics panel.
 - External trigger CLI/IPC; single-instance; auto-start optional; packaging pipelines with signing.
@@ -141,7 +141,7 @@ Defaults are chosen in the docs; these can be settled before M1/M2 without archi
 6. **macOS/Linux priority:** macOS before Linux? (Doc assumes macOS first.)
 7. **Custom model appetite:** confirm M5-only research path (doc default) versus pulling personalisation earlier if M0 accuracy disappoints.
 8. **Privacy stance:** keep telemetry completely off (no opt-in UI) — doc default yes; confirm.
-9. **Name/branding:** "EyeSpy" used throughout as working name.
+9. **Name/branding:** "Heimdall" used throughout as working name.
 
 ## 6. Explicit non-goals (repeat)
 

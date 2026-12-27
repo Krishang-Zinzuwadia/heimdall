@@ -16,13 +16,13 @@
 
 - **Shell:** Tauri 2 (Rust host + system webview for settings, calibration, and overlay UI).
 - **Core (Rust, workspace crates):**
-  - `eyespy-core` — domain types, FSMs, tracker math, smoothing, calibration regressor, intent logic. Pure, no I/O.
-  - `eyespy-config` — config schema (TOML), validation, paths, profile storage (encrypted via OS keystore).
-  - `eyespy-vision` — camera capture, inference via ONNX Runtime (`ort`), model manifest, preprocessing/postprocessing. Implements traits defined in `eyespy-core`.
-  - `eyespy-platform` — hotkey listeners, pointer/click injection, overlay window glue, display enumeration, permissions detection; one module per OS behind traits.
-  - `eyespy-app` — wiring, controller orchestration, IPC/CLI, tray, logging.
+  - `heimdall-core` — domain types, FSMs, tracker math, smoothing, calibration regressor, intent logic. Pure, no I/O.
+  - `heimdall-config` — config schema (TOML), validation, paths, profile storage (encrypted via OS keystore).
+  - `heimdall-vision` — camera capture, inference via ONNX Runtime (`ort`), model manifest, preprocessing/postprocessing. Implements traits defined in `heimdall-core`.
+  - `heimdall-platform` — hotkey listeners, pointer/click injection, overlay window glue, display enumeration, permissions detection; one module per OS behind traits.
+  - `heimdall-app` — wiring, controller orchestration, IPC/CLI, tray, logging.
 - **Frontend (TypeScript + React):** calibration wizard, settings, first-run permissions wizard, overlay HUD (transparent, click-through).
-- **Research & benchmark tooling (Rust workspace crate, not shipped in the installer):** `eyespy-research` — recording and replay tools, model bake-off/benchmark binaries, metrics report generation, calibration/MLP fitting experiments; shares `eyespy-core`/`eyespy-vision` (so `ort` + `nokhwa` are used identically). No Python and no second runtime.
+- **Research & benchmark tooling (Rust workspace crate, not shipped in the installer):** `heimdall-research` — recording and replay tools, model bake-off/benchmark binaries, metrics report generation, calibration/MLP fitting experiments; shares `heimdall-core`/`heimdall-vision` (so `ort` + `nokhwa` are used identically). No Python and no second runtime.
 - **Why Tauri/Rust:** small binaries, native access to camera/input APIs, no Chromium runtime, one language for the entire core and tooling (the webview UI is the only non-Rust layer), and a clean separation between hot path (Rust) and UI. See [ADR-0001](architecture/adr/0001-cross-platform-tauri-rust-shell.md).
 
 **Hot-path rule:** the per-frame pipeline (capture → inference → tracker → intent → injector) runs entirely in Rust and never crosses into the webview. The overlay receives throttled state updates (~30 Hz) over a one-way channel; UI cannot block a frame, and a dead UI never blocks input safety.
@@ -200,7 +200,7 @@ Detailed semantics and timings are in [05 — Activation & Hotkeys](05-activatio
 
 **Grace:** after entering `Tracking`, a `arm_grace_ms = 400 ms` window exists in which cursor movement is allowed to settle but **clicks are forbidden**; additionally a click requires ≥ 250 ms of continuous valid tracking.
 
-**Disarm triggers (any state → `Disarming`):** toggle chord pressed again; dedicated cancel key (`Esc`, consumed while armed); tray "Stop"; face-lost timeout; session lock / suspend / screen off; camera unplugged; display layout or scale change; active calibration deleted/changed; permission revoked; internal fault; explicit `eyespy disarm`.
+**Disarm triggers (any state → `Disarming`):** toggle chord pressed again; dedicated cancel key (`Esc`, consumed while armed); tray "Stop"; face-lost timeout; session lock / suspend / screen off; camera unplugged; display layout or scale change; active calibration deleted/changed; permission revoked; internal fault; explicit `heimdall disarm`.
 
 ## 7. Interaction FSM (Tracker + IntentEngine)
 
@@ -283,7 +283,7 @@ Config precedence: CLI flags > user config file > built-in defaults. Invalid con
       calibration.json.enc      # encrypted calibration profiles (OS keystore key)
       intent.json.enc           # per-user blink thresholds
   logs/
-    eyespy.log                  # rotation 5 × 2 MB; no biometric raw data
+    heimdall.log                  # rotation 5 × 2 MB; no biometric raw data
   models/
     manifest.json               # model ids, versions, sha256, file paths
     *.onnx
@@ -306,7 +306,7 @@ Calibration details and schema are in [03 — Calibration § Persistence](03-cal
 | Glasses glare / occlusion | Landmark confidence / blink sanity | Drop samples; after 2 s of unusable frames → `Paused` |
 | Calibration stale/invalid (display changed, camera changed) | Fingerprint mismatch at arming | Enter `Calibrating` automatically |
 | Calibration validation fails | Calibration fit metrics | Warn, allow retry; do not track until accepted or the user overrides. Override marks the profile degraded and limits gestures to dwell-only. |
-| Hotkey registration unavailable | HotkeyService setup | Fall back to second default chord; always offer tray + `eyespy toggle`; show configuration error |
+| Hotkey registration unavailable | HotkeyService setup | Fall back to second default chord; always offer tray + `heimdall toggle`; show configuration error |
 | Injector fails (permission revoked / OS refused) | API error | Immediate `Disarming` + error toast |
 | UI/webview crash or hang | Health check | Hot path unaffected; overlay may disappear; disarm remains possible via hotkey/tray/CLI |
 | App crash while armed | — | Clicks are atomic down+up so no stuck buttons; OS releases camera when process exits; next launch starts `Disarmed` |
@@ -324,17 +324,17 @@ Calibration details and schema are in [03 — Calibration § Persistence](03-cal
 ## 11. Repository layout (planned)
 
 ```
-eyespy/
+heimdall/
   README.md
   docs/                              # this documentation set
   docs/architecture/adr/             # decision records
   crates/
-    eyespy-core/                     # domain, FSMs, tracker, calibration math, intent
-    eyespy-config/                   # config + encrypted profiles
-    eyespy-vision/                   # capture, ONNX runtime, model manifests
-    eyespy-platform/                 # hotkeys, injector, overlay glue, displays, permissions
-    eyespy-app/                      # wiring, controller, tray, CLI/IPC
-    eyespy-research/                 # recording, replay, bake-off, benchmark binaries (not shipped)
+    heimdall-core/                     # domain, FSMs, tracker, calibration math, intent
+    heimdall-config/                   # config + encrypted profiles
+    heimdall-vision/                   # capture, ONNX runtime, model manifests
+    heimdall-platform/                 # hotkeys, injector, overlay glue, displays, permissions
+    heimdall-app/                      # wiring, controller, tray, CLI/IPC
+    heimdall-research/                 # recording, replay, bake-off, benchmark binaries (not shipped)
   src/                               # Tauri frontend (settings, calibration, overlay)
   src-tauri/                         # Tauri shell config/bindings
   models/                            # manifest + verify tool (artifacts not committed)

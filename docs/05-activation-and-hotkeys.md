@@ -2,7 +2,7 @@
 
 ## 1. What the activation gate guarantees
 
-A **gaze session** exists only while EyeSpy is armed. Everything that touches the user's camera, gaze, or pointer is gated behind the activation state owned by the Controller ([01 § 6](01-architecture.md#6-activation-fsm-controller)).
+A **gaze session** exists only while Heimdall is armed. Everything that touches the user's camera, gaze, or pointer is gated behind the activation state owned by the Controller ([01 § 6](01-architecture.md#6-activation-fsm-controller)).
 
 Hard guarantees:
 
@@ -40,7 +40,7 @@ Rules:
 | Windows 10/11 | `Ctrl+Win` | `Ctrl+Alt+Space` | Win is suppressed on trigger so the Start menu does not open. `Ctrl+Win` alone is unassigned in Windows; thousands of `Win+Ctrl+<key>` shell shortcuts exist, which is why the chord fires on **clean release** (§ 6.1). |
 | macOS 13+ | `Ctrl+Option+Space` | `Ctrl+Option` (modifier-only) | Default avoids collisions with Spotlight/`Cmd+Space`, Mission Control, and the `Cmd` family; user can set a `Cmd` chord if they accept conflicts. |
 | Linux X11 | `Ctrl+Alt+Space` | `Ctrl+Super` (modifier-only, optional) | Key chords are fully grabbable and suppressible via `XGrabKey`. `Ctrl+Super` works via XI2 raw events but cannot be suppressed (the window manager may also react to Super), so it is optional and documented as best-effort. |
-| Linux Wayland | compositor-configured shortcut running `eyespy toggle` | compositor shortcut | Apps cannot reliably grab global chords; see § 7 and [07 § 5](07-platform-integration.md#5-linux-wayland). The in-app hotkey field is hidden/disabled with an explanation. |
+| Linux Wayland | compositor-configured shortcut running `heimdall toggle` | compositor shortcut | Apps cannot reliably grab global chords; see § 7 and [07 § 5](07-platform-integration.md#5-linux-wayland). The in-app hotkey field is hidden/disabled with an explanation. |
 
 **Customisation is a first-class feature:** the settings UI has a "record chord" widget (key capture with canonical display), validation with conflict explanation, and "Reset to default". The config file is the source of truth.
 
@@ -50,9 +50,9 @@ You asked about `Fn+Win` / `Fn+Ctrl` style chords. On the vast majority of keybo
 
 Therefore:
 
-- `Fn` is **not** a supported chord member in EyeSpy.
+- `Fn` is **not** a supported chord member in Heimdall.
 - Recommended equivalents that *are* OS-visible: `Ctrl+Win`, `Ctrl+Alt+Space`, or modifier-only `Ctrl+Alt` (macOS `Ctrl+Option`).
-- For users who specifically want an Fn-like physical gesture, document (do not implement) the workaround: map an unused Fn-region key through the OS/remapper (PowerToys Keyboard Manager on Windows, Karabiner-Elements on macOS, xremap/keyd on Linux) to emit a custom chord (e.g., `Ctrl+Alt+F13`) and set that chord in EyeSpy. This keeps the guarantee that the chord is something the OS delivers and the user chose.
+- For users who specifically want an Fn-like physical gesture, document (do not implement) the workaround: map an unused Fn-region key through the OS/remapper (PowerToys Keyboard Manager on Windows, Karabiner-Elements on macOS, xremap/keyd on Linux) to emit a custom chord (e.g., `Ctrl+Alt+F13`) and set that chord in Heimdall. This keeps the guarantee that the chord is something the OS delivers and the user chose.
 
 ## 5. Activation modes
 
@@ -152,7 +152,7 @@ Enforcement:
 The chord is not the only way to arm/disarm:
 
 - Tray / menu-bar menu: "Arm gaze session" / "Stop".
-- Local CLI/IPC: `eyespy toggle`, `eyespy arm`, `eyespy disarm`, `eyespy status`, `eyespy calibrate`. Local-only transport: Windows named pipe / Unix domain socket in the user's runtime dir with owner-only ACL; the desktop UI also uses this channel. Enables compositor keybindings on Wayland, accessibility switches, Stream Deck, or tests.
+- Local CLI/IPC: `heimdall toggle`, `heimdall arm`, `heimdall disarm`, `heimdall status`, `heimdall calibrate`. Local-only transport: Windows named pipe / Unix domain socket in the user's runtime dir with owner-only ACL; the desktop UI also uses this channel. Enables compositor keybindings on Wayland, accessibility switches, Stream Deck, or tests.
 - Optional secondary hotkey in config (`[hotkey] secondary_chord`) for users who want an alternate keyboard gesture.
 
 ## 7. Per-platform implementation summary
@@ -161,12 +161,12 @@ Full details, permissions, and limits in [07 — Platform Integration](07-platfo
 
 | Concern | Windows | macOS | Linux X11 | Linux Wayland |
 | --- | --- | --- | --- | --- |
-| Mechanism | `WH_KEYBOARD_LL` on a dedicated thread | `CGEventTap` (session) + Carbon `RegisterEventHotKey` fallback | `XGrabKey` on root + XI2 raw events for modifier-only | none native; compositor shortcut → `eyespy toggle`, or GlobalShortcuts portal |
+| Mechanism | `WH_KEYBOARD_LL` on a dedicated thread | `CGEventTap` (session) + Carbon `RegisterEventHotKey` fallback | `XGrabKey` on root + XI2 raw events for modifier-only | none native; compositor shortcut → `heimdall toggle`, or GlobalShortcuts portal |
 | Permissions | none (normal user); won't see elevated windows unless elevated | Accessibility (+ Input Monitoring) TCC | X11 access | portal dialog / user-configured binding |
 | Win/Super suppression | swallow key events in hook | n/a | root grab | n/a |
 | Known limits | hooks can be flagged by anti-cheat; no elevated/secure-desktop events without elevation | TCC revocation mid-session → disarm | WM conflict possible | design limitation; no in-app chord recorder |
 
-**Elevation caveat (Windows):** a non-elevated process cannot receive low-level hook events for input directed at elevated windows? (low-level keyboard hooks do receive system-wide events, but injected input cannot reach higher-integrity windows due to UIPI). Functionally: gaze clicks will not land on elevated windows (e.g., Task Manager, UAC prompts) unless EyeSpy is elevated. Recommended UX: detect foreground window integrity mismatch at click time is not reliable; instead document the limitation in Settings ("Won't click inside administrator windows") and offer an opt-in "Run as administrator" shortcut that shows the trade-off. Never auto-elevate.
+**Elevation caveat (Windows):** a non-elevated process cannot receive low-level hook events for input directed at elevated windows? (low-level keyboard hooks do receive system-wide events, but injected input cannot reach higher-integrity windows due to UIPI). Functionally: gaze clicks will not land on elevated windows (e.g., Task Manager, UAC prompts) unless Heimdall is elevated. Recommended UX: detect foreground window integrity mismatch at click time is not reliable; instead document the limitation in Settings ("Won't click inside administrator windows") and offer an opt-in "Run as administrator" shortcut that shows the trade-off. Never auto-elevate.
 
 ## 8. Disarm triggers and precedence
 
@@ -239,7 +239,7 @@ debug_recording = false
 | Calibration missing while arming | Enter `Calibrating`; if user aborts → disarm. |
 | Chord configured that conflicts with OS | Validation error before save; if it becomes reserved after an OS update, arming simply never triggers; diagnostics panel shows "last chord event" and suggest changing it. |
 | Armed while display sleeps | OS notification → disarm before sleep; if missed, capture frames go black → face lost → timeout disarm. |
-| Multiple EyeSpy instances | Single-instance lock; second instance forwards CLI command to the primary; only one hotkey hook exists. |
+| Multiple Heimdall instances | Single-instance lock; second instance forwards CLI command to the primary; only one hotkey hook exists. |
 | Wayland session | In-app chord field disabled; tray + compositor shortcut instructions; click features best-effort per [07 § 5](07-platform-integration.md#5-linux). |
 
 ## 13. Acceptance tests
@@ -261,4 +261,4 @@ debug_recording = false
 | Session lock / sleep | Lock screen or suspend while armed → disarmed; no arm on resume |
 | Edge: no calibration | Arming enters `Calibrating`; abort → disarmed; pass → tracking |
 | Edge: rapid chord spamming | No camera open/close thrash: toggles within 250 ms debounced; camera open happens only on a stable arm |
-| Wayland | Instructions shown; compositor shortcut + `eyespy toggle` arms; no crash when in-app chord unavailable |
+| Wayland | Instructions shown; compositor shortcut + `heimdall toggle` arms; no crash when in-app chord unavailable |

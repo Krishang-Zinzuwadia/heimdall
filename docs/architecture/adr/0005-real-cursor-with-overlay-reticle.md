@@ -28,7 +28,7 @@ Forces:
 
 **Negative**
 - The cursor visibly jumps/travels to where the user looks when a session arms and as fixations change; smoothing/saccade-hold policy is required to make this feel controlled, and users must learn it.
-- Physical mouse and gaze can conflict; requires preemption detection and ignoring EyeSpy's own synthetic moves.
+- Physical mouse and gaze can conflict; requires preemption detection and ignoring Heimdall's own synthetic moves.
 - Depends on OS input-injection permissions (macOS Accessibility, Windows UIPI/elevation limits, Wayland portal restrictions) — a virtual reticle would face the same injection constraints but still need cursor-only APIs.
 - Not suitable for games reading raw cursor or applications that lock the cursor; out of scope.
 

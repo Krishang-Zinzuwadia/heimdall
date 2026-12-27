@@ -1,4 +1,4 @@
-# EyeSpy
+# Heimdall
 
 > Webcam gaze control with blink-to-click for the desktop.
 
@@ -6,7 +6,7 @@
 
 ## What it is
 
-EyeSpy arms a short-lived **gaze session** when you press a keyboard chord (default `Ctrl+Win`). While armed, it tracks your eyes with an ordinary RGB webcam and moves the desktop pointer to where you are looking. You click with a deliberate long blink or a short dwell. Press the chord again to disarm — the camera and all tracking stop immediately.
+Heimdall arms a short-lived **gaze session** when you press a keyboard chord (default `Ctrl+Win`). While armed, it tracks your eyes with an ordinary RGB webcam and moves the desktop pointer to where you are looking. You click with a deliberate long blink or a short dwell. Press the chord again to disarm — the camera and all tracking stop immediately.
 
 The design target is a **general productivity shortcut**: arm, glance at a target, click, disarm.
 
