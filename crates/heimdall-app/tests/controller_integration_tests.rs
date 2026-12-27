@@ -172,10 +172,9 @@ fn click_coords(event: &ControllerEvent) -> (f32, f32) {
 #[test]
 fn chord_release_gate_blocks_tracking_until_modifiers_lift() {
     let mut h = new_harness("chord-release");
-    // Press chord while modifiers are physically held.
+    // Press chord while modifiers are physically held (default chord is Fn+Space).
     let mut mask = ModifierMask::empty();
-    mask.insert(heimdall_core::chord::Modifier::Ctrl);
-    mask.insert(heimdall_core::chord::Modifier::Win);
+    mask.insert(heimdall_core::chord::Modifier::Fn);
     h.controller.set_physical_modifiers(mask, h.ts);
     let events = h.controller.handle_chord_action(ChordAction::Toggle, h.ts + 1);
     assert_eq!(h.controller.state(), SessionState::Arming);
@@ -315,10 +314,9 @@ fn chord_modifiers_down_blocks_clicks_until_released() {
     let mut h = new_harness("modifier-guard");
     h.arm_and_calibrate();
 
-    // Hold the activation modifiers while tracking.
+    // Hold the activation modifier (Fn) while tracking.
     let mut mask = ModifierMask::empty();
-    mask.insert(heimdall_core::chord::Modifier::Ctrl);
-    mask.insert(heimdall_core::chord::Modifier::Win);
+    mask.insert(heimdall_core::chord::Modifier::Fn);
     h.controller.set_physical_modifiers(mask, h.ts);
 
     let mut events = Vec::new();

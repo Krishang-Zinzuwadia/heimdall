@@ -90,6 +90,8 @@ fn chord_mod_mask(chord: &Chord) -> ModMask {
             Modifier::Alt => ModMask::M1,
             Modifier::Shift => ModMask::SHIFT,
             Modifier::Win => ModMask::M4,
+            // Fn has no X11 modifier mask; chords using Fn are rejected in `start`.
+            Modifier::Fn => ModMask::from(0u16),
         };
     }
     mask
@@ -170,6 +172,14 @@ impl ChordListener for X11ChordListener {
         if config.chord.is_modifier_only() {
             return Err(PlatformError::Unsupported(
                 "modifier-only chords are not supported on X11; use a key chord such as Ctrl+Alt+Space"
+                    .into(),
+            ));
+        }
+        let uses_fn = config.chord.has_modifier(Modifier::Fn)
+            || config.secondary.as_ref().map(|c| c.has_modifier(Modifier::Fn)).unwrap_or(false);
+        if uses_fn {
+            return Err(PlatformError::Unsupported(
+                "Fn is not visible to X11; configure an OS-visible chord such as Ctrl+Alt+Space"
                     .into(),
             ));
         }

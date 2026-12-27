@@ -2,11 +2,11 @@
 
 > Webcam gaze control with blink-to-click for the desktop.
 
-**Status: Phase 5 complete** — 167 automated tests (unit, integration, property-based safety invariants, CLI end-to-end), green workspace test suite, and documented end-to-end verification. See [docs/test-report.md](docs/test-report.md) and [docs/12-build-plan.md](docs/12-build-plan.md) for details and the remaining hardware checklist.
+**Status: Phase 5 complete** — 168 automated tests (unit, integration, property-based safety invariants, CLI end-to-end), green workspace test suite, and documented end-to-end verification. Default activation chord: `Fn+Space` (see the `Fn` caveat in the user guide). See [docs/test-report.md](docs/test-report.md) and [docs/12-build-plan.md](docs/12-build-plan.md) for details and the remaining hardware checklist.
 
 ## What it is
 
-Heimdall arms a short-lived **gaze session** when you press a keyboard chord (default `Ctrl+Win`). While armed, it tracks your eyes with an ordinary RGB webcam and moves the desktop pointer to where you are looking. You click with a deliberate long blink or a short dwell. Press the chord again to disarm — the camera and all tracking stop immediately.
+Heimdall arms a short-lived **gaze session** when you press a keyboard chord (default `Fn+Space`; on keyboards/OSes where `Fn` is not exposed to the OS, use the OS-visible fallback `Ctrl+Alt+Space` in Settings). While armed, it tracks your eyes with an ordinary RGB webcam and moves the desktop pointer to where you are looking. You click with a deliberate long blink or a short dwell. Press the chord again to disarm — the camera and all tracking stop immediately.
 
 The design target is a **general productivity shortcut**: arm, glance at a target, click, disarm.
 
@@ -98,7 +98,7 @@ Workspace layout: `crates/heimdall-core` (pure domain logic), `heimdall-config`,
 ### Tests
 
 ```bash
-cargo test --workspace                          # 167 tests (unit, integration, property, CLI e2e)
+cargo test --workspace                          # 168 tests (unit, integration, property, CLI e2e)
 cargo test -p heimdall-core --test safety_property_tests
 ```
 

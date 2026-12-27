@@ -16,7 +16,7 @@ This page is deliberately honest about what Heimdall does not do (yet).
 
 ## Build status (after Phase 5)
 
-- Automated verification: **167 tests** across the workspace (unit,
+- Automated verification: **168 tests** across the workspace (unit,
   integration, property-based safety invariants, CLI end-to-end) — see
   [test-report.md](test-report.md) for coverage, bugs fixed during testing, and
   the remaining manual/hardware checklist.
@@ -54,7 +54,12 @@ This page is deliberately honest about what Heimdall does not do (yet).
   compositor shortcut calling `heimdall toggle`; pointer injection is
   best-effort via portal/uinput helpers (not bundled). See
   docs/07-platform-integration.md §5.
-- **Linux X11:** modifier-only chords are rejected (use `Ctrl+Alt+Space`);
+- **Fn default chord:** the default chord is `Fn+Space`. macOS exposes `Fn` to
+  apps, but most Windows keyboards and X11 handle `Fn` in keyboard firmware and
+  never deliver it to the OS, so `Fn+Space` cannot be observed there — set the
+  OS-visible fallback `Ctrl+Alt+Space` in Settings or remap a chord.
+- **Linux X11:** modifier-only chords are rejected (use `Ctrl+Alt+Space`), and
+  chords containing `Fn` are rejected because `Fn` is not visible to X11;
   optional XInput2 raw-event support is future work.
 - **Windows:** clicks do not reach elevated (administrator) windows unless
   Heimdall itself runs elevated; the secure desktop (UAC/lock screen) is

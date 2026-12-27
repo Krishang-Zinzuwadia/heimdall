@@ -1,11 +1,11 @@
 //! Activation chord model: canonical parsing/formatting and validation.
 //!
 //! Grammar (docs/05-activation-and-hotkeys.md §2):
-//! * `modifiers := one or more of Ctrl, Alt, Shift, Win`
+//! * `modifiers := one or more of Ctrl, Alt, Shift, Win, Fn`
 //! * `key := optional single non-modifier key`
 //! * A modifier-only chord needs **at least two** modifiers.
 //! * A chord with a key needs at least one modifier; bare keys are rejected.
-//! * Canonical order is `Ctrl+Alt+Shift+Win+Key`.
+//! * Canonical order is `Ctrl+Alt+Shift+Win+Fn+Key`.
 //!
 //! `Esc` and `Ctrl+Alt+Delete` are forbidden. Chords are serialized as their
 //! canonical string form so TOML config stays human-readable.
@@ -23,12 +23,16 @@ pub enum Modifier {
     Alt,
     Shift,
     Win,
+    /// Fn / function modifier. Only observable where the OS delivers it
+    /// (macOS exposes it as the secondary-Fn event flag); most Windows/Linux
+    /// keyboards handle Fn in firmware and never send it to the OS.
+    Fn,
 }
 
 impl Modifier {
-    /// Canonical order: Ctrl, Alt, Shift, Win.
-    pub const ORDER: [Modifier; 4] =
-        [Modifier::Ctrl, Modifier::Alt, Modifier::Shift, Modifier::Win];
+    /// Canonical order: Ctrl, Alt, Shift, Win, Fn.
+    pub const ORDER: [Modifier; 5] =
+        [Modifier::Ctrl, Modifier::Alt, Modifier::Shift, Modifier::Win, Modifier::Fn];
 
     pub const fn label(self) -> &'static str {
         match self {
@@ -36,15 +40,17 @@ impl Modifier {
             Self::Alt => "Alt",
             Self::Shift => "Shift",
             Self::Win => "Win",
+            Self::Fn => "Fn",
         }
     }
 
     pub const fn bit(self) -> u8 {
         match self {
-            Self::Ctrl => 0b0001,
-            Self::Alt => 0b0010,
-            Self::Shift => 0b0100,
-            Self::Win => 0b1000,
+            Self::Ctrl => 0b0000_0001,
+            Self::Alt => 0b0000_0010,
+            Self::Shift => 0b0000_0100,
+            Self::Win => 0b0000_1000,
+            Self::Fn => 0b0001_0000,
         }
     }
 
@@ -54,6 +60,7 @@ impl Modifier {
             "alt" | "option" | "opt" => Some(Self::Alt),
             "shift" => Some(Self::Shift),
             "win" | "windows" | "super" | "meta" | "cmd" | "command" => Some(Self::Win),
+            "fn" | "function" => Some(Self::Fn),
             _ => None,
         }
     }
@@ -295,10 +302,14 @@ impl Chord {
         mask
     }
 
-    /// Platform default activation chord (`docs/05` §3).
+    /// Default activation chord: `Fn+Space`.
+    ///
+    /// Note: `Fn` is only delivered to the OS on some platforms/keyboards
+    /// (macOS exposes it; most Windows/Linux keyboards handle it in firmware).
+    /// `platform_fallback()` is the OS-visible alternate, and the chord is
+    /// always configurable.
     pub fn platform_default() -> Self {
-        let raw = if cfg!(target_os = "windows") { "Ctrl+Win" } else { "Ctrl+Alt+Space" };
-        Self::parse(raw).expect("platform default chord is valid")
+        Self::parse("Fn+Space").expect("platform default chord is valid")
     }
 
     /// Fallback chord used when the primary cannot be registered.

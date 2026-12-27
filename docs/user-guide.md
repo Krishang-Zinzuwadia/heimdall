@@ -46,16 +46,19 @@ and Quit.
 
 | Platform | Default chord | Fallback | Notes |
 | --- | --- | --- | --- |
-| Windows | `Ctrl+Win` | `Ctrl+Alt+Space` | Win is suppressed on trigger; third-key combos (`Ctrl+Win+D`) still work |
-| macOS | `Ctrl+Option+Space` | `Ctrl+Option` | Needs Accessibility + Input Monitoring permissions |
-| Linux X11 | `Ctrl+Alt+Space` | `Ctrl+Super` (optional) | Key chords are grabbed; modifier-only chords are not supported on X11 |
+| Windows | `Fn+Space` | `Ctrl+Alt+Space` | `Fn` is firmware-handled on most keyboards and may never reach Windows — if `Fn+Space` does nothing, set the fallback chord in Settings |
+| macOS | `Fn+Space` | `Ctrl+Option` | `Fn` is delivered to macOS as the secondary-Fn flag; needs Accessibility + Input Monitoring permissions |
+| Linux X11 | `Fn+Space` (config default) | `Ctrl+Alt+Space` | X11 rejects chords containing `Fn` (Fn is not visible to X11); use the `Ctrl+Alt+Space` fallback or a remapped chord |
 | Linux Wayland | compositor shortcut → `heimdall toggle` | — | Apps cannot grab global keys or inject input directly |
 
 - **Toggle** (default): press the chord to arm, press again to disarm.
 - **Hold** (optional): armed while the chord is held; releasing disarms.
-- **`Fn` is not supported:** keyboard firmware usually handles `Fn` before the
-  OS sees it. Use a remapper (PowerToys Keyboard Manager, Karabiner-Elements,
-  xremap/keyd) to map an Fn-like key to a custom chord such as `Ctrl+Alt+F13`.
+- **`Fn` caveat:** `Fn` is accepted as a chord modifier, but most Windows/Linux
+  keyboards handle `Fn` inside firmware so the OS never sees it (macOS exposes
+  `Fn`). If `Fn+Space` does nothing on your machine, set
+  `hotkey.chord = "Ctrl+Alt+Space"` in Settings (the built-in fallback) or
+  remap a key to an OS-visible chord (Karabiner-Elements on macOS,
+  xremap/keyd on Linux; vendor software/keyboard firmware on Windows).
 - The chord fires on **clean release** for modifier-only chords, so it never
   collides with OS/app shortcuts. Clicks are never allowed while activation
   chord modifiers are physically down (prevents Ctrl+click leaks).

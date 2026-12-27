@@ -222,7 +222,7 @@ Runs only in `Tracking` and `Paused`. Full rules in [04](04-blink-and-intent.md)
 
 ```toml
 [hotkey]
-chord = "Ctrl+Win"          # canonical form; platform default may differ
+chord = "Fn+Space"          # default chord; "" = platform default (Fn+Space)
 mode = "toggle"             # toggle | hold
 cancel_key = "Esc"
 allow_external_toggle = true
