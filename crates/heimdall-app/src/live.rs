@@ -102,14 +102,18 @@ pub fn live_controller_options(
         config.activation.arm_timeout_ms = 4_000;
     }
     let camera_index = config.camera.index;
+    let calibration_collect_ms = config.calibration.collect_ms;
+    let calibration_settle_ms = config.calibration.settle_ms;
+    let calibration_grid = config.calibration.grid();
     let mut options = ControllerOptions::new(config, paths);
     options.model_id = "yunet-2023mar+mobileone-s0-gaze".into();
     options.model_version = "2023mar".into();
     options.camera_id = format!("camera-{camera_index}");
     options.camera_name = camera_name;
     options.accept_degraded_calibration = accept_degraded_calibration;
-    options.calibration_collect_ms = 2000;
-    options.calibration_settle_ms = 900;
+    options.calibration_collect_ms = calibration_collect_ms;
+    options.calibration_settle_ms = calibration_settle_ms;
+    options.calibration_grid = calibration_grid;
     options
 }
 
@@ -992,6 +996,9 @@ mod tests {
         assert_eq!(options.camera_name, "Test Cam");
         assert_eq!(options.calibration_settle_ms, 900);
         assert_eq!(options.calibration_collect_ms, 2000);
+        assert_eq!(options.calibration_grid.cols, 5);
+        assert_eq!(options.calibration_grid.rows, 5);
+        assert!((options.calibration_grid.margin - 0.08).abs() < 1e-6);
         assert_eq!(options.config.activation.arm_timeout_ms, 4_000);
         assert!(!options.accept_degraded_calibration);
     }
@@ -1026,9 +1033,18 @@ mod tests {
     /// Runs the pump until Tracking with a fixed gaze sample, returning the
     /// events observed while tracking.
     fn pump_until_tracking_events(
-        config: Config,
+        mut config: Config,
         pointer: Box<dyn heimdall_platform::PointerBackend>,
     ) -> Vec<ControllerEvent> {
+        // These tests exercise pointer preemption, not calibration density:
+        // use the small fast grid so the virtual clock budget still suffices.
+        config.calibration = heimdall_config::CalibrationSettings {
+            grid_cols: 3,
+            grid_rows: 3,
+            grid_margin: 0.1,
+            settle_ms: 300,
+            collect_ms: 900,
+        };
         let tmp = TempPaths::new("preempt");
         let paths = tmp.paths();
         let (camera, handle) = FakeCamera::new();

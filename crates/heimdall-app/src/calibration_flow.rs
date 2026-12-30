@@ -270,9 +270,11 @@ pub fn training_grid(grid: GridSpec) -> Vec<(f32, f32)> {
     ordered
 }
 
-/// Fixed 5-point validation grid, chosen off the default 3x3 training grid.
+/// Fixed 5-point validation grid, placed interstitial to the default 5x5
+/// training grid (nodes at 0.08/0.29/0.5/0.71/0.92) so validation measures
+/// interpolation, not memorised training points.
 pub fn validation_grid() -> Vec<(f32, f32)> {
-    vec![(0.22, 0.28), (0.78, 0.24), (0.26, 0.78), (0.76, 0.74), (0.47, 0.46)]
+    vec![(0.19, 0.42), (0.81, 0.36), (0.22, 0.80), (0.78, 0.74), (0.50, 0.56)]
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -461,6 +463,31 @@ impl CalibrationFlow {
         });
         self.outcome = Some(CalibrationOutcome { profile, fit, validation });
         Stage::Done
+    }
+
+    /// Returns `(phase, point_index)` while the flow is inside a target's
+    /// sample-collection window, so callers can capture camera frames tagged
+    /// with the calibration point they belong to. `None` otherwise.
+    pub fn capture_hint(&self, now_ms: u64) -> Option<(CalibrationPhase, usize)> {
+        let window_end = self.params.settle_ms + self.params.collect_ms;
+        match &self.stage {
+            Stage::Training { next, point_start_ms: Some(start), .. }
+                if self.in_window(*start, now_ms, window_end) =>
+            {
+                Some((CalibrationPhase::Training, *next))
+            }
+            Stage::Validating { next, point_start_ms: Some(start), .. }
+                if self.in_window(*start, now_ms, window_end) =>
+            {
+                Some((CalibrationPhase::Validating, *next))
+            }
+            _ => None,
+        }
+    }
+
+    fn in_window(&self, start_ms: u64, now_ms: u64, window_end: u64) -> bool {
+        let elapsed = now_ms.saturating_sub(start_ms);
+        elapsed >= self.params.settle_ms && elapsed <= window_end
     }
 
     /// Feeds one frame output through the calibration state machine.

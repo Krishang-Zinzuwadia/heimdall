@@ -239,6 +239,8 @@ pub struct ControllerOptions {
     pub calibration_collect_ms: u64,
     /// Per-point settle delay before sampling in milliseconds.
     pub calibration_settle_ms: u64,
+    /// Training grid density for live calibration sessions.
+    pub calibration_grid: heimdall_core::calibration::GridSpec,
 }
 
 impl ControllerOptions {
@@ -254,6 +256,7 @@ impl ControllerOptions {
             accept_degraded_calibration: false,
             calibration_collect_ms: DEFAULT_COLLECT_MS,
             calibration_settle_ms: DEFAULT_SETTLE_MS,
+            calibration_grid: heimdall_core::calibration::GridSpec::default(),
         }
     }
 }
@@ -314,6 +317,10 @@ pub struct Controller {
     physical_chord_mask: ModifierMask,
     foreground_changed: bool,
     last_pointer_sent: Option<(f32, f32)>,
+    /// Directory to save calibration camera frames (HEIMDALL_CALIBRATION_FRAMES).
+    calibration_frames_dir: Option<std::path::PathBuf>,
+    /// (point index, frames captured) for the current calibration capture point.
+    calibration_capture: (usize, u32),
     last_quality_hint_ms: Option<u64>,
     clicks_injected: u32,
     frames_processed: u64,
@@ -385,6 +392,8 @@ impl Controller {
             physical_chord_mask: ModifierMask::empty(),
             foreground_changed: false,
             last_pointer_sent: None,
+            calibration_frames_dir: None,
+            calibration_capture: (usize::MAX, 0),
             last_quality_hint_ms: None,
             clicks_injected: 0,
             frames_processed: 0,
@@ -795,6 +804,9 @@ impl Controller {
         };
         if out.epoch != self.fsm.epoch() {
             return events;
+        }
+        if current_state == SessionState::Calibrating {
+            self.capture_calibration_frame(&frame, &out);
         }
 
         match self.fsm.state() {
@@ -1213,6 +1225,37 @@ impl Controller {
         }
     }
 
+    /// Saves a camera frame during a calibration collect window when
+    /// `HEIMDALL_CALIBRATION_FRAMES` is set (up to 8 frames per point,
+    /// every 3rd frame), tagged with the point they calibrate.
+    fn capture_calibration_frame(&mut self, frame: &heimdall_vision::Frame, out: &VisionOutput) {
+        let Some(dir) = self.calibration_frames_dir.clone() else {
+            return;
+        };
+        let Some((phase, point)) =
+            self.calibration_flow.as_ref().and_then(|flow| flow.capture_hint(out.ts_ms))
+        else {
+            self.calibration_capture = (usize::MAX, 0);
+            return;
+        };
+        if self.calibration_capture.0 != point {
+            self.calibration_capture = (point, 0);
+        }
+        if self.calibration_capture.1 >= 8 || out.frame_index % 3 != 0 {
+            return;
+        }
+        self.calibration_capture.1 += 1;
+        let prefix = match phase {
+            CalibrationPhase::Training => "point",
+            CalibrationPhase::Validating => "val",
+            _ => "other",
+        };
+        let name = format!("{prefix}-{point:02}-f{frame_index}.bmp", frame_index = out.frame_index);
+        let bmp =
+            crate::bmp::encode_bmp_rgb(&frame.rgb, frame.width as usize, frame.height as usize);
+        let _ = std::fs::write(dir.join(name), bmp);
+    }
+
     fn start_calibration_flow(&mut self) {
         let display = self.active_display.clone();
         let mut params = CalibrationParams::new(
@@ -1232,7 +1275,16 @@ impl Controller {
         );
         params.collect_ms = self.options.calibration_collect_ms;
         params.settle_ms = self.options.calibration_settle_ms;
+        params.grid = self.options.calibration_grid;
         self.pending_calibration = None;
+        self.calibration_frames_dir = std::env::var("HEIMDALL_CALIBRATION_FRAMES")
+            .ok()
+            .map(std::path::PathBuf::from)
+            .filter(|dir| {
+                let _ = std::fs::create_dir_all(dir);
+                dir.is_dir()
+            });
+        self.calibration_capture = (usize::MAX, 0);
         self.calibration_flow = Some(CalibrationFlow::new(params));
     }
 

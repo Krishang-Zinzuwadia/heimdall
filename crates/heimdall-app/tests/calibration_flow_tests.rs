@@ -135,6 +135,57 @@ fn training_and_validation_grids() {
 }
 
 #[test]
+fn five_by_five_grid_covers_screen_with_unique_points() {
+    let grid = training_grid(GridSpec { cols: 5, rows: 5, margin: 0.08 });
+    assert_eq!(grid.len(), 25);
+    assert_eq!(grid[0], (0.5, 0.5), "centre point first");
+    for corner in [(0.08, 0.08), (0.92, 0.08), (0.08, 0.92), (0.92, 0.92)] {
+        assert!(
+            grid.iter().any(|p| (p.0 - corner.0).abs() < 1e-4 && (p.1 - corner.1).abs() < 1e-4),
+            "missing corner {corner:?}"
+        );
+    }
+    let mut unique = grid.clone();
+    unique.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    unique.dedup();
+    assert_eq!(unique.len(), 25);
+    for (u, v) in &grid {
+        assert!(*u >= 0.08 - 1e-4 && *u <= 0.92 + 1e-4);
+        assert!(*v >= 0.08 - 1e-4 && *v <= 0.92 + 1e-4);
+    }
+}
+
+#[test]
+fn capture_hint_marks_collect_windows() {
+    let mut flow = CalibrationFlow::new(params());
+    let mut ts = 0u64;
+    let mut events = Vec::new();
+    drive_to_training(&mut flow, &mut ts, &mut events);
+    // Before the first point starts there is no collect window.
+    assert!(flow.capture_hint(ts).is_none());
+
+    // Feed frames until the first point starts, then cross the settle window.
+    let mut point_start = None;
+    while point_start.is_none() && ts < 40_000 {
+        for event in flow.update(&gaze_output(ts, 0.5, 0.5)) {
+            if let CalibrationEvent::PointStarted { ts_ms, .. } = event {
+                if point_start.is_none() {
+                    point_start = Some(ts_ms);
+                }
+            }
+        }
+        ts += 33;
+    }
+    let start = point_start.expect("training point never started");
+    // settle_ms default is 300 in CalibrationParams::new; params() keeps it.
+    assert!(flow.capture_hint(start + 100).is_none(), "before settle window");
+    let hint = flow.capture_hint(start + 400).expect("inside collect window");
+    assert_eq!(hint, (CalibrationPhase::Training, 0));
+    // After the window ends the hint clears.
+    assert!(flow.capture_hint(start + 2_000).is_none(), "after collect window");
+}
+
+#[test]
 fn full_calibration_flow_produces_valid_profile() {
     let mut flow = CalibrationFlow::new(params());
     assert_eq!(flow.phase(), CalibrationPhase::Framing);

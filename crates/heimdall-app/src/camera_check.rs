@@ -1,6 +1,7 @@
 //! Live camera diagnostics: `heimdall camera check` runs the composed webcam
 //! vision pipeline against a real camera and optionally writes an annotated BMP.
 
+use crate::bmp::encode_bmp_rgb;
 use crate::models::{ensure_bundled_models, BUNDLED_MANIFEST_JSON};
 use anyhow::{anyhow, Context, Result};
 use heimdall_config::Paths;
@@ -419,46 +420,12 @@ fn draw_line(
     }
 }
 
-fn encode_bmp_rgb(rgb: &[u8], width: usize, height: usize) -> Vec<u8> {
-    let row_stride = (width * 3 + 3) & !3;
-    let pixel_size = row_stride * height;
-    let file_size = 54 + pixel_size;
-    let mut out = Vec::with_capacity(file_size);
-    out.extend_from_slice(b"BM");
-    out.extend_from_slice(&(file_size as u32).to_le_bytes());
-    out.extend_from_slice(&0_u32.to_le_bytes());
-    out.extend_from_slice(&54_u32.to_le_bytes());
-    out.extend_from_slice(&40_u32.to_le_bytes());
-    out.extend_from_slice(&(width as i32).to_le_bytes());
-    out.extend_from_slice(&(height as i32).to_le_bytes());
-    out.extend_from_slice(&1_u16.to_le_bytes());
-    out.extend_from_slice(&24_u16.to_le_bytes());
-    out.extend_from_slice(&0_u32.to_le_bytes());
-    out.extend_from_slice(&(pixel_size as u32).to_le_bytes());
-    out.extend_from_slice(&2835_i32.to_le_bytes());
-    out.extend_from_slice(&2835_i32.to_le_bytes());
-    out.extend_from_slice(&0_u32.to_le_bytes());
-    out.extend_from_slice(&0_u32.to_le_bytes());
-    for y in (0..height).rev() {
-        for x in 0..width {
-            let index = (y * width + x) * 3;
-            out.push(rgb[index + 2]);
-            out.push(rgb[index + 1]);
-            out.push(rgb[index]);
-        }
-        for _ in (width * 3)..row_stride {
-            out.push(0);
-        }
-    }
-    out
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn bmp_encoder_writes_header_and_bottom_up_padded_bgr() {
+    fn bmp_encoder_delegates_to_shared_module() {
         let rgb = [255, 0, 0, 0, 0, 255, 1, 2, 3, 4, 5, 6];
         let bmp = encode_bmp_rgb(&rgb, 2, 2);
         assert_eq!(bmp.len(), 54 + 16);

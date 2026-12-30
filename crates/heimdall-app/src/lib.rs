@@ -2,6 +2,7 @@
 //! blink setup, encrypted profile storage, and the headless simulation runner.
 
 pub mod blink_setup;
+pub mod bmp;
 pub mod calibration_flow;
 #[cfg(feature = "live")]
 pub mod camera_check;
