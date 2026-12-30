@@ -230,6 +230,17 @@ pub enum IntentEvent {
         kind: BlinkKind,
         reason: BlinkIgnoreReason,
     },
+    /// Diagnostic feedback for non-clickable blink classifications so the user
+    /// learns why a blink did not click (too short / unbalanced eyes / doublet).
+    BlinkFeedback {
+        epoch: SessionEpoch,
+        ts_ms: u64,
+        kind: BlinkKind,
+        duration_ms: u32,
+        left_ms: Option<u32>,
+        right_ms: Option<u32>,
+        intent_min_ms: u32,
+    },
 }
 
 /// One per-frame input to the intent engine.
@@ -794,6 +805,22 @@ impl IntentEngine {
                 });
             }
             BlinkKind::Involuntary | BlinkKind::InvoluntaryDoublet | BlinkKind::AsymmetricNoisy => {
+                // Only surface near-miss attempts (not every natural blink):
+                // a blink that held at least 60% of the intentional threshold
+                // reads as a failed click attempt and gets feedback.
+                let intent_min = self.blinks.thresholds().intent_blink_min_ms;
+                let near_miss = event.duration_ms >= ((intent_min as f32 * 0.6) as u32);
+                if near_miss || event.kind == BlinkKind::AsymmetricNoisy {
+                    events.push(IntentEvent::BlinkFeedback {
+                        epoch: self.epoch,
+                        ts_ms,
+                        kind: event.kind,
+                        duration_ms: event.duration_ms,
+                        left_ms: event.left_ms,
+                        right_ms: event.right_ms,
+                        intent_min_ms: intent_min,
+                    });
+                }
             }
         }
 

@@ -1,45 +1,84 @@
+/* Heimdall overlay HUD — v2. Calm glassy components, soft glows, motion. */
+
+* {
+  box-sizing: border-box;
+}
+
 html,
 body {
   margin: 0;
   padding: 0;
   width: 100%;
   height: 100%;
-  overflow: hidden;
   background: transparent;
-  font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
+  overflow: hidden;
+  font-family: "Segoe UI Variable Display", "Segoe UI", -apple-system, system-ui, sans-serif;
   user-select: none;
 }
 
 #stage {
-  position: fixed;
-  inset: 0;
-  pointer-events: none;
-}
-
-/* Thin colored frame around the screen while a session is armed. */
-#frame {
   position: absolute;
-  inset: 8px;
-  border-radius: 16px;
-  border: 2px solid rgba(79, 209, 139, 0.4);
-  box-shadow: inset 0 0 46px rgba(79, 209, 139, 0.1);
-  transition: border-color 0.25s ease, box-shadow 0.25s ease;
-  pointer-events: none;
-}
-
-#frame.paused {
-  border-color: rgba(159, 183, 216, 0.48);
-  box-shadow: inset 0 0 46px rgba(159, 183, 216, 0.1);
-}
-
-#frame.calibrating {
-  border-color: rgba(240, 178, 74, 0.48);
-  box-shadow: inset 0 0 46px rgba(240, 178, 74, 0.1);
+  inset: 0;
 }
 
 .hidden {
   display: none !important;
 }
+
+#trail {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+
+/* --- Armed screen frame ---------------------------------------------------- */
+
+#frame {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  border-radius: 22px;
+  border: 1.5px solid rgba(76, 214, 149, 0.55);
+  box-shadow:
+    inset 0 0 0 1px rgba(76, 214, 149, 0.12),
+    inset 0 0 90px rgba(76, 214, 149, 0.07),
+    0 0 26px rgba(76, 214, 149, 0.12);
+  transition:
+    border-color 0.4s ease,
+    box-shadow 0.4s ease;
+  animation: frame-in 0.45s cubic-bezier(0.22, 0.61, 0.36, 1);
+}
+
+@keyframes frame-in {
+  from {
+    opacity: 0;
+    transform: scale(1.012);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+#frame.paused {
+  border-color: rgba(94, 176, 255, 0.5);
+  box-shadow:
+    inset 0 0 0 1px rgba(94, 176, 255, 0.1),
+    inset 0 0 90px rgba(94, 176, 255, 0.06),
+    0 0 26px rgba(94, 176, 255, 0.1);
+}
+
+#frame.calibrating {
+  border-color: rgba(242, 182, 76, 0.55);
+  box-shadow:
+    inset 0 0 0 1px rgba(242, 182, 76, 0.12),
+    inset 0 0 90px rgba(242, 182, 76, 0.07),
+    0 0 26px rgba(242, 182, 76, 0.12);
+}
+
+/* --- Gaze reticle ------------------------------------------------------------ */
 
 #reticle,
 #dwell,
@@ -53,44 +92,66 @@ body {
 }
 
 #reticle {
-  width: 34px;
-  height: 34px;
-  transition: opacity 0.12s ease;
+  width: 48px;
+  height: 48px;
+  transition: opacity 0.15s ease;
+  will-change: left, top;
 }
 
 .reticle-ring {
   position: absolute;
   inset: 0;
   border-radius: 50%;
-  border: 2px solid rgba(96, 180, 255, 0.95);
-  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.45), 0 0 16px rgba(96, 180, 255, 0.45);
+  border: 2.5px solid rgba(94, 176, 255, 0.95);
+  box-shadow:
+    0 0 0 1px rgba(0, 0, 0, 0.4),
+    0 0 22px rgba(94, 176, 255, 0.5),
+    inset 0 0 10px rgba(94, 176, 255, 0.25);
+  transition:
+    border-color 0.2s ease,
+    box-shadow 0.2s ease,
+    inset 0.2s ease;
 }
 
 .reticle-dot {
   position: absolute;
   left: 50%;
   top: 50%;
-  width: 5px;
-  height: 5px;
-  margin: -2.5px 0 0 -2.5px;
+  width: 7px;
+  height: 7px;
+  margin: -3.5px 0 0 -3.5px;
   border-radius: 50%;
   background: #ffffff;
-  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.5);
+  box-shadow: 0 0 8px rgba(255, 255, 255, 0.9);
 }
 
+/* Fixated (gaze settled): tighten + go green */
 #reticle.fixated .reticle-ring {
-  border-color: rgba(79, 209, 139, 0.95);
-  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.45), 0 0 18px rgba(79, 209, 139, 0.55);
+  border-color: rgba(76, 214, 149, 0.95);
+  box-shadow:
+    0 0 0 1px rgba(0, 0, 0, 0.4),
+    0 0 26px rgba(76, 214, 149, 0.6),
+    inset 0 0 10px rgba(76, 214, 149, 0.3);
+  inset: 5px;
 }
 
+#reticle.fixated .reticle-dot {
+  background: #a9f5cd;
+  box-shadow: 0 0 10px rgba(169, 245, 205, 0.95);
+}
+
+/* Frozen (eyes closed during blink pending): dim + dashed */
 #reticle.frozen {
-  opacity: 0.45;
+  opacity: 0.55;
 }
 
 #reticle.frozen .reticle-ring {
   border-style: dashed;
   border-color: rgba(255, 255, 255, 0.85);
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.35);
 }
+
+/* --- Dwell ring ----------------------------------------------------------------- */
 
 #dwell {
   overflow: visible;
@@ -98,105 +159,117 @@ body {
 
 .dwell-track {
   fill: none;
-  stroke: rgba(255, 255, 255, 0.18);
-  stroke-width: 4;
+  stroke: rgba(255, 255, 255, 0.14);
+  stroke-width: 5;
 }
 
 .dwell-arc {
   fill: none;
-  stroke: #4fd18b;
-  stroke-width: 4;
+  stroke: url(#dwell-grad);
+  stroke-width: 5;
   stroke-linecap: round;
-  transform: rotate(-90deg);
-  transform-origin: 48px 48px;
-  transition: stroke-dashoffset 0.08s linear;
-  filter: drop-shadow(0 0 6px rgba(79, 209, 139, 0.65));
+  filter: drop-shadow(0 0 6px rgba(94, 176, 255, 0.65));
+  transition: stroke-dashoffset 0.12s linear;
 }
 
+/* --- Click pulse -------------------------------------------------------------------- */
+
 #click-pulse {
-  width: 26px;
-  height: 26px;
+  width: 46px;
+  height: 46px;
   border-radius: 50%;
-  border: 3px solid #4fd18b;
-  box-shadow: 0 0 14px rgba(79, 209, 139, 0.8);
+  border: 2.5px solid rgba(76, 214, 149, 0.9);
+  opacity: 0;
 }
 
 #click-pulse.pulse {
-  animation: click-pulse 0.38s ease-out forwards;
+  animation: click-ripple 0.42s cubic-bezier(0.22, 0.61, 0.36, 1) forwards;
 }
 
-@keyframes click-pulse {
-  from {
-    opacity: 1;
-    transform: translate(-50%, -50%) scale(0.5);
+@keyframes click-ripple {
+  0% {
+    opacity: 0.95;
+    transform: translate(-50%, -50%) scale(0.55);
+    box-shadow: 0 0 24px rgba(76, 214, 149, 0.55);
   }
-  to {
+  100% {
     opacity: 0;
-    transform: translate(-50%, -50%) scale(2.4);
+    transform: translate(-50%, -50%) scale(2.2);
+    box-shadow: 0 0 2px rgba(76, 214, 149, 0);
   }
 }
+
+/* --- Calibration target ------------------------------------------------------------------ */
 
 #cal-target {
-  width: 20px;
-  height: 20px;
+  width: 30px;
+  height: 30px;
+}
+
+.cal-ring {
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  border: 2px solid rgba(242, 182, 76, 0.85);
+  box-shadow: 0 0 18px rgba(242, 182, 76, 0.4);
 }
 
 .cal-dot {
   position: absolute;
   left: 50%;
   top: 50%;
-  width: 18px;
-  height: 18px;
-  margin: -9px 0 0 -9px;
+  width: 12px;
+  height: 12px;
+  margin: -6px 0 0 -6px;
   border-radius: 50%;
-  background: #ffffff;
-  box-shadow: 0 0 0 2px rgba(0, 0, 0, 0.65), 0 0 18px rgba(96, 180, 255, 0.9);
+  background: #ffd9a0;
+  box-shadow: 0 0 14px rgba(242, 182, 76, 0.75);
 }
 
-.cal-ring {
-  position: absolute;
-  left: 50%;
-  top: 50%;
-  width: 54px;
-  height: 54px;
-  margin: -27px 0 0 -27px;
-  border-radius: 50%;
-  border: 3px solid rgba(96, 180, 255, 0.9);
-  opacity: 0;
+#cal-target.pulse {
+  animation: cal-in 0.5s cubic-bezier(0.22, 0.61, 0.36, 1);
 }
 
-#cal-target.pulse .cal-ring {
-  animation: cal-ring 1.2s linear forwards;
-}
-
-@keyframes cal-ring {
+@keyframes cal-in {
   0% {
-    opacity: 0.9;
-    transform: scale(1.9);
+    opacity: 0;
+    transform: translate(-50%, -50%) scale(0.4);
   }
-  80% {
-    opacity: 0.7;
-    transform: scale(0.45);
+  60% {
+    transform: translate(-50%, -50%) scale(1.15);
   }
   100% {
-    opacity: 0;
-    transform: scale(0.35);
+    opacity: 1;
+    transform: translate(-50%, -50%) scale(1);
   }
 }
+
+/* --- Status chip ---------------------------------------------------------------------------- */
 
 #chip {
   position: absolute;
   left: 50%;
-  bottom: 46px;
+  bottom: 7%;
   transform: translateX(-50%);
-  background: rgba(10, 15, 24, 0.86);
-  border: 1px solid rgba(96, 180, 255, 0.55);
-  color: #e8eef8;
-  border-radius: 999px;
-  padding: 8px 18px;
+  background: rgba(13, 18, 32, 0.82);
+  backdrop-filter: blur(12px);
+  border: 1px solid rgba(94, 176, 255, 0.35);
+  color: #e8effc;
   font-size: 15px;
   font-weight: 600;
-  letter-spacing: 0.2px;
-  box-shadow: 0 10px 24px rgba(0, 0, 0, 0.45);
-  white-space: nowrap;
+  padding: 10px 22px;
+  border-radius: 999px;
+  box-shadow: 0 12px 34px rgba(2, 5, 12, 0.55);
+  animation: chip-in 0.28s cubic-bezier(0.22, 0.61, 0.36, 1);
+}
+
+@keyframes chip-in {
+  from {
+    opacity: 0;
+    transform: translateX(-50%) translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(-50%) translateY(0);
+  }
 }

@@ -77,6 +77,14 @@ pub trait GazeEstimator: Send {
 pub trait VisionProcessor: Send {
     fn process(&mut self, frame: &Frame) -> Result<VisionOutput, VisionError>;
     fn name(&self) -> String;
+
+    fn set_calibration_mode(&mut self, _enabled: bool) {}
+
+    fn eye_diagnostics(
+        &self,
+    ) -> Option<(crate::webcam::EyeDiagnostics, crate::webcam::EyeDiagnostics)> {
+        None
+    }
 }
 
 /// Generic production pipeline: detect -> landmarks -> gaze -> quality gates -> features.

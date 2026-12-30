@@ -15,6 +15,10 @@ path = "src/lib.rs"
 name = "heimdall"
 path = "src/main.rs"
 
+[features]
+default = ["live"]
+live = ["heimdall-vision/camera", "heimdall-vision/onnx"]
+
 [dependencies]
 heimdall-core.workspace = true
 heimdall-config.workspace = true

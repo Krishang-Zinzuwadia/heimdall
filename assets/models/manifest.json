@@ -1,0 +1,51 @@
+{
+  "schema_version": 1,
+  "models": [
+    {
+      "id": "yunet-2023mar",
+      "kind": "face_detector",
+      "version": "2023mar",
+      "path": "face_detection_yunet_2023mar.onnx",
+      "sha256": "8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4",
+      "input": {
+        "width": 640,
+        "height": 640,
+        "channels": 3,
+        "rgb": true,
+        "mean": [],
+        "std": [],
+        "letterbox": false
+      },
+      "output": {
+        "kind": "yunet_v1",
+        "dims": [1, 12]
+      },
+      "license": "MIT (YuNet, Shiqi Yu)"
+    },
+    {
+      "id": "mobileone-s0-gaze",
+      "kind": "gaze_estimator",
+      "version": "2024",
+      "path": "mobileone_s0_gaze.onnx",
+      "sha256": "8b4fdc4e3da44733c9a82e7776b411e4a39f94e8e285aee0fc85a548a55f7d9f",
+      "input": {
+        "width": 448,
+        "height": 448,
+        "channels": 3,
+        "rgb": true,
+        "scale": 0.00392156862745098,
+        "mean": [0.485, 0.456, 0.406],
+        "std": [0.229, 0.224, 0.225],
+        "letterbox": false
+      },
+      "output": {
+        "kind": "gaze_bins_v1",
+        "bins": 90,
+        "yaw_range_deg": [-182.0, 178.0],
+        "pitch_range_deg": [-182.0, 178.0]
+      },
+      "crop_expand": 0.0,
+      "license": "MIT code (MobileGaze, Yakhyokhuja Valikhujaev); weights trained on Gaze360 (research terms)"
+    }
+  ]
+}

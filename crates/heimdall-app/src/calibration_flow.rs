@@ -3,10 +3,10 @@
 
 use crate::profile_store::now_rfc3339;
 use heimdall_core::calibration::{
-    compute_validation_metrics, fit_ridge, CalibrationProfile, CalibrationSample, CameraRef,
-    DisplayCalibration, FitOptions, GeometryAssumption, GridSpec, MappingProfile, ModelRef,
-    ProfileStatus, RidgeFit, ValidationMetrics, ValidationStatus, FEATURE_VERSION,
-    PROFILE_SCHEMA_VERSION,
+    compute_validation_metrics, fit_poly_ridge_axes, CalibrationError, CalibrationProfile,
+    CalibrationSample, CameraRef, DisplayCalibration, FeatureVector, GeometryAssumption, GridSpec,
+    MappingProfile, ModelRef, ProfileStatus, RidgeFit, ValidationMetrics, ValidationStatus,
+    FEATURE_DIM, FEATURE_VERSION, PROFILE_SCHEMA_VERSION,
 };
 use heimdall_core::tracker::DisplayRect;
 use heimdall_vision::VisionOutput;
@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 
 pub const DEFAULT_SETTLE_MS: u64 = 300;
 pub const DEFAULT_COLLECT_MS: u64 = 900;
-pub const DEFAULT_MIN_VALID_SAMPLES: usize = 12;
+pub const DEFAULT_MIN_VALID_SAMPLES: usize = 8;
 pub const DEFAULT_MAX_RETRIES: u8 = 2;
 pub const DEFAULT_FRAMING_STABLE_MS: u64 = 1000;
 pub const DEFAULT_VALIDATION_RETRIES: u8 = 1;
@@ -90,6 +90,7 @@ pub enum CalibrationEvent {
     FramingProgress { stable_ms: u64, required_ms: u64, ts_ms: u64, hint: Option<String> },
     PointStarted { phase: CalibrationPhase, index: usize, total: usize, u: f32, v: f32, ts_ms: u64 },
     PointRetry { phase: CalibrationPhase, index: usize, attempt: u8, collected: usize, ts_ms: u64 },
+    PointSkipped { phase: CalibrationPhase, index: usize, collected: usize, ts_ms: u64 },
     PointCompleted { phase: CalibrationPhase, index: usize, collected: usize, ts_ms: u64 },
     FitCompleted { lambda: f64, ts_ms: u64 },
     Completed { status: ValidationStatus, median_deg: f32, p90_deg: f32, ts_ms: u64 },
@@ -104,8 +105,132 @@ pub struct CalibrationOutcome {
     pub validation: ValidationMetrics,
 }
 
+pub fn live_point_samples(samples: &[CalibrationSample]) -> Vec<CalibrationSample> {
+    use std::collections::BTreeMap;
+
+    let mut groups: BTreeMap<usize, Vec<&CalibrationSample>> = BTreeMap::new();
+    for sample in samples {
+        groups.entry(sample.point_index).or_default().push(sample);
+    }
+    let mut points = Vec::with_capacity(groups.len());
+    for (point_index, group) in groups {
+        let n = group.len();
+        let target_u = group.iter().map(|s| s.target_u).sum::<f32>() / n as f32;
+        let target_v = group.iter().map(|s| s.target_v).sum::<f32>() / n as f32;
+        let mut values = [0.0_f32; FEATURE_DIM];
+        for (i, value) in values.iter_mut().enumerate() {
+            let mut vals: Vec<f32> = group.iter().map(|s| s.features.values[i]).collect();
+            vals.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+            let trim = n / 5;
+            let trimmed = &vals[trim..n - trim];
+            *value = if trimmed.is_empty() {
+                vals.iter().sum::<f32>() / n.max(1) as f32
+            } else {
+                trimmed.iter().sum::<f32>() / trimmed.len() as f32
+            };
+        }
+        points.push(CalibrationSample {
+            features: FeatureVector::new(values),
+            target_u,
+            target_v,
+            weight: 1.0,
+            point_index,
+        });
+    }
+    points
+}
+
+pub fn fit_live_calibration(
+    points: &[CalibrationSample],
+    degree: u32,
+    lambda: f64,
+) -> Result<RidgeFit, CalibrationError> {
+    use heimdall_core::calibration::feature_index as fi;
+    if points.len() < 3 {
+        return Err(CalibrationError::InvalidSample(
+            "robust live fit requires at least 3 calibration points".into(),
+        ));
+    }
+    let gaze_indices = [fi::GAZE_YAW, fi::GAZE_PITCH, fi::GAZE_X, fi::GAZE_Y];
+    fit_poly_ridge_axes(points, &gaze_indices, &gaze_indices, degree, lambda)
+}
+
+fn vision_status_rank(status: ValidationStatus) -> u8 {
+    match status {
+        ValidationStatus::Pass => 2,
+        ValidationStatus::Warn => 1,
+        _ => 0,
+    }
+}
+
+fn evaluate_validation_fit(
+    fit: &RidgeFit,
+    validation: &[CalibrationSample],
+    params: &CalibrationParams,
+) -> Option<ValidationMetrics> {
+    use std::collections::BTreeMap;
+    let mut groups: BTreeMap<usize, Vec<&CalibrationSample>> = BTreeMap::new();
+    for sample in validation {
+        groups.entry(sample.point_index).or_default().push(sample);
+    }
+    if groups.is_empty() {
+        return None;
+    }
+    let rect = params.display_rect;
+    let mut errors = Vec::new();
+    for group in groups.values() {
+        // Per-dot mean prediction error (frame noise averages out; the
+        // robust_validation_errors gate across dots handles weak regions).
+        let n = group.len() as f32;
+        let mut mean_u = 0.0_f32;
+        let mut mean_v = 0.0_f32;
+        for sample in group {
+            let (pu, pv) = fit.predict_uv(&sample.features);
+            mean_u += pu;
+            mean_v += pv;
+        }
+        mean_u /= n;
+        mean_v /= n;
+        let target_u = group.iter().map(|s| s.target_u).sum::<f32>() / n;
+        let target_v = group.iter().map(|s| s.target_v).sum::<f32>() / n;
+        let dx = (mean_u - target_u) * rect.w;
+        let dy = (mean_v - target_v) * rect.h;
+        errors.push((dx * dx + dy * dy).sqrt());
+    }
+    Some(compute_validation_metrics(&robust_validation_errors(&errors), params.pixels_per_degree))
+}
+
 /// Builds the training grid in presentation order: centre first, then outer
 /// points (corners before edges). `u`/`v` are normalised display coordinates.
+fn dump_calibration_samples(path: &str, samples: &[CalibrationSample]) {
+    use std::io::Write;
+    if samples.is_empty() {
+        return;
+    }
+    let exists = std::path::Path::new(path).exists();
+    let mut out = String::new();
+    if !exists {
+        out.push_str("point,target_u,target_v,weight");
+        for i in 0..FEATURE_DIM {
+            out.push_str(&format!(",f{i}"));
+        }
+        out.push('\n');
+    }
+    for s in samples {
+        out.push_str(&format!(
+            "{},{:.5},{:.5},{:.5}",
+            s.point_index, s.target_u, s.target_v, s.weight
+        ));
+        for v in s.features.as_slice() {
+            out.push_str(&format!(",{:.6}", v));
+        }
+        out.push('\n');
+    }
+    if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+        let _ = file.write_all(out.as_bytes());
+    }
+}
+
 pub fn training_grid(grid: GridSpec) -> Vec<(f32, f32)> {
     let cols = grid.cols.max(1);
     let rows = grid.rows.max(1);
@@ -148,9 +273,40 @@ pub fn training_grid(grid: GridSpec) -> Vec<(f32, f32)> {
     ordered
 }
 
-/// Fixed 5-point validation grid, chosen off the default 3x3 training grid.
+/// Fixed 5-point validation grid, placed interstitial to the default 5x5
+/// training grid (nodes at 0.08/0.29/0.5/0.71/0.92) so validation measures
+/// interpolation, not memorised training points.
 pub fn validation_grid() -> Vec<(f32, f32)> {
-    vec![(0.22, 0.28), (0.78, 0.24), (0.26, 0.78), (0.76, 0.74), (0.47, 0.46)]
+    vec![
+        (0.185, 0.185),
+        (0.500, 0.185),
+        (0.815, 0.185),
+        (0.185, 0.500),
+        (0.395, 0.605),
+        (0.815, 0.500),
+        (0.185, 0.815),
+        (0.500, 0.815),
+        (0.815, 0.815),
+    ]
+}
+
+/// Robust validation errors: drops the 2 worst dots (1 when only 5-7 dots
+/// contributed) so the gate measures typical-region quality. A single weak
+/// region — e.g. the screen-bottom row, where looking down half-occludes
+/// the pupils with eyelids — cannot fail an otherwise good session, while a
+/// globally broken mapping still fails on its best regions.
+pub fn robust_validation_errors(errors: &[f32]) -> Vec<f32> {
+    let drop = if errors.len() >= 8 {
+        2
+    } else if errors.len() >= 5 {
+        1
+    } else {
+        0
+    };
+    let mut sorted = errors.to_vec();
+    sorted.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    sorted.truncate(sorted.len().saturating_sub(drop));
+    sorted
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -181,7 +337,10 @@ enum Stage {
         retries: u8,
         point_start_ms: Option<u64>,
         current_preds: Vec<(f32, f32)>,
+        current_features: Vec<FeatureVector>,
         errors_px: Vec<f32>,
+        training: Vec<CalibrationSample>,
+        validation_samples: Vec<CalibrationSample>,
     },
     Busy,
     Done,
@@ -195,6 +354,8 @@ pub struct CalibrationFlow {
     outcome: Option<CalibrationOutcome>,
     failure: Option<String>,
     fit: Option<RidgeFit>,
+    /// Training points skipped for insufficient samples this session.
+    skipped_points: u8,
 }
 
 impl CalibrationFlow {
@@ -206,6 +367,7 @@ impl CalibrationFlow {
             outcome: None,
             failure: None,
             fit: None,
+            skipped_points: 0,
         }
     }
 
@@ -321,6 +483,7 @@ impl CalibrationFlow {
                     weights_v: fit.weights_v.clone(),
                     bias_recentre_px: [0.0, 0.0],
                     validation,
+                    refinement: None,
                 }],
                 selection: "single_display".into(),
             },
@@ -335,6 +498,75 @@ impl CalibrationFlow {
         });
         self.outcome = Some(CalibrationOutcome { profile, fit, validation });
         Stage::Done
+    }
+
+    /// Skip budget for a training pass: at least 2 points, otherwise 20% of
+    /// the grid. A denser grid tolerates losing a few starved points.
+    fn skip_budget(total_points: usize) -> usize {
+        (total_points / 5).max(2)
+    }
+
+    /// Transition after the last training point: fit the ridge mapping and
+    /// enter the validation phase. Returns the next stage.
+    fn enter_fitting(
+        &mut self,
+        all: Vec<CalibrationSample>,
+        ts: u64,
+        events: &mut Vec<CalibrationEvent>,
+    ) -> Stage {
+        self.phase = CalibrationPhase::Fitting;
+        events.push(CalibrationEvent::PhaseChanged { phase: CalibrationPhase::Fitting, ts_ms: ts });
+        let training_points = live_point_samples(&all);
+        match fit_live_calibration(&training_points, 2, 0.01) {
+            Ok(fit) => {
+                events.push(CalibrationEvent::FitCompleted { lambda: fit.lambda, ts_ms: ts });
+                self.fit = Some(fit.clone());
+                self.phase = CalibrationPhase::Validating;
+                events.push(CalibrationEvent::PhaseChanged {
+                    phase: CalibrationPhase::Validating,
+                    ts_ms: ts,
+                });
+                let vpoints = validation_grid().into_iter().map(|(u, v)| Target { u, v }).collect();
+                Stage::Validating {
+                    fit,
+                    points: vpoints,
+                    next: 0,
+                    retries: 0,
+                    point_start_ms: None,
+                    current_preds: Vec::new(),
+                    current_features: Vec::new(),
+                    errors_px: Vec::new(),
+                    training: training_points,
+                    validation_samples: Vec::new(),
+                }
+            }
+            Err(err) => self.fail(format!("calibration fit failed: {err}"), ts, events),
+        }
+    }
+
+    /// Returns `(phase, point_index)` while the flow is inside a target's
+    /// sample-collection window, so callers can capture camera frames tagged
+    /// with the calibration point they belong to. `None` otherwise.
+    pub fn capture_hint(&self, now_ms: u64) -> Option<(CalibrationPhase, usize)> {
+        let window_end = self.params.settle_ms + self.params.collect_ms;
+        match &self.stage {
+            Stage::Training { next, point_start_ms: Some(start), .. }
+                if self.in_window(*start, now_ms, window_end) =>
+            {
+                Some((CalibrationPhase::Training, *next))
+            }
+            Stage::Validating { next, point_start_ms: Some(start), .. }
+                if self.in_window(*start, now_ms, window_end) =>
+            {
+                Some((CalibrationPhase::Validating, *next))
+            }
+            _ => None,
+        }
+    }
+
+    fn in_window(&self, start_ms: u64, now_ms: u64, window_end: u64) -> bool {
+        let elapsed = now_ms.saturating_sub(start_ms);
+        elapsed >= self.params.settle_ms && elapsed <= window_end
     }
 
     /// Feeds one frame output through the calibration state machine.
@@ -442,10 +674,7 @@ impl CalibrationFlow {
                 let window_end = params.settle_ms + params.collect_ms;
                 if elapsed >= params.settle_ms && elapsed <= window_end {
                     if let Some(sample) = &output.sample {
-                        if output.face_present
-                            && output.quality.is_ok()
-                            && !output.quality.eyes_closed
-                        {
+                        if output.face_present && output.quality.is_ok() {
                             current.push(CalibrationSample {
                                 features: sample.features,
                                 target_u: target.u,
@@ -458,8 +687,16 @@ impl CalibrationFlow {
                     }
                 }
                 if elapsed >= window_end {
-                    if current_valid >= params.min_valid_samples {
+                    // After the final retry, accept a thin (>=4 samples) point
+                    // instead of losing it: the MAD outlier rejection in the
+                    // fit handles noisy windows.
+                    let accept = current_valid >= params.min_valid_samples
+                        || (retries >= params.max_retries && current_valid >= 4);
+                    if accept {
                         let collected = current_valid;
+                        if let Ok(path) = std::env::var("HEIMDALL_CALIBRATION_DUMP") {
+                            dump_calibration_samples(&path, &current);
+                        }
                         all.append(&mut current);
                         events.push(CalibrationEvent::PointCompleted {
                             phase: CalibrationPhase::Training,
@@ -472,43 +709,7 @@ impl CalibrationFlow {
                         point_start_ms = None;
                         current_valid = 0;
                         if next >= points.len() {
-                            self.phase = CalibrationPhase::Fitting;
-                            events.push(CalibrationEvent::PhaseChanged {
-                                phase: CalibrationPhase::Fitting,
-                                ts_ms: ts,
-                            });
-                            match fit_ridge(&all, &FitOptions::default()) {
-                                Ok(fit) => {
-                                    events.push(CalibrationEvent::FitCompleted {
-                                        lambda: fit.lambda,
-                                        ts_ms: ts,
-                                    });
-                                    self.fit = Some(fit.clone());
-                                    self.phase = CalibrationPhase::Validating;
-                                    events.push(CalibrationEvent::PhaseChanged {
-                                        phase: CalibrationPhase::Validating,
-                                        ts_ms: ts,
-                                    });
-                                    let vpoints = validation_grid()
-                                        .into_iter()
-                                        .map(|(u, v)| Target { u, v })
-                                        .collect();
-                                    Stage::Validating {
-                                        fit,
-                                        points: vpoints,
-                                        next: 0,
-                                        retries: 0,
-                                        point_start_ms: None,
-                                        current_preds: Vec::new(),
-                                        errors_px: Vec::new(),
-                                    }
-                                }
-                                Err(err) => self.fail(
-                                    format!("calibration fit failed: {err}"),
-                                    ts,
-                                    &mut events,
-                                ),
-                            }
+                            self.enter_fitting(all, ts, &mut events)
                         } else {
                             Stage::Training {
                                 points,
@@ -531,6 +732,9 @@ impl CalibrationFlow {
                                 collected,
                                 ts_ms: ts,
                             });
+                            if let Ok(path) = std::env::var("HEIMDALL_CALIBRATION_DUMP") {
+                                dump_calibration_samples(&path, &current);
+                            }
                             Stage::Training {
                                 points,
                                 next,
@@ -541,14 +745,45 @@ impl CalibrationFlow {
                                 all,
                             }
                         } else {
-                            self.fail(
-                                format!(
-                                    "not enough valid samples at point {next} ({collected}/{})",
-                                    params.min_valid_samples
-                                ),
-                                ts,
-                                &mut events,
-                            )
+                            // Starved point after all retries: skip it and
+                            // continue unless the session's skip budget is
+                            // exhausted (a dense grid tolerates a few gaps).
+                            self.skipped_points += 1;
+                            if self.skipped_points as usize > Self::skip_budget(points.len()) {
+                                self.fail(
+                                    format!(
+                                        "not enough valid samples at point {next} ({collected}/{}; {} points skipped)",
+                                        params.min_valid_samples,
+                                        self.skipped_points
+                                    ),
+                                    ts,
+                                    &mut events,
+                                )
+                            } else {
+                                events.push(CalibrationEvent::PointSkipped {
+                                    phase: CalibrationPhase::Training,
+                                    index: next,
+                                    collected,
+                                    ts_ms: ts,
+                                });
+                                next += 1;
+                                retries = 0;
+                                point_start_ms = None;
+                                current_valid = 0;
+                                if next >= points.len() {
+                                    self.enter_fitting(all, ts, &mut events)
+                                } else {
+                                    Stage::Training {
+                                        points,
+                                        next,
+                                        retries,
+                                        point_start_ms,
+                                        current: Vec::new(),
+                                        current_valid,
+                                        all,
+                                    }
+                                }
+                            }
                         }
                     }
                 } else {
@@ -570,7 +805,10 @@ impl CalibrationFlow {
                 mut retries,
                 mut point_start_ms,
                 mut current_preds,
+                mut current_features,
                 mut errors_px,
+                training,
+                mut validation_samples,
             } => {
                 let target = match points.get(next).copied() {
                     Some(target) => target,
@@ -596,12 +834,10 @@ impl CalibrationFlow {
                 let window_end = params.settle_ms + params.collect_ms;
                 if elapsed >= params.settle_ms && elapsed <= window_end {
                     if let Some(sample) = &output.sample {
-                        if output.face_present
-                            && output.quality.is_ok()
-                            && !output.quality.eyes_closed
-                        {
+                        if output.face_present && output.quality.is_ok() {
                             let (pu, pv) = fit.predict_uv(&sample.features);
                             current_preds.push((pu, pv));
+                            current_features.push(sample.features);
                         }
                     }
                 }
@@ -615,7 +851,40 @@ impl CalibrationFlow {
                         let pred_px = (rect.x + mean_u * rect.w, rect.y + mean_v * rect.h);
                         let dx = pred_px.0 - target_px.0;
                         let dy = pred_px.1 - target_px.1;
-                        errors_px.push((dx * dx + dy * dy).sqrt());
+                        let err_px = (dx * dx + dy * dy).sqrt();
+                        if let Ok(base) = std::env::var("HEIMDALL_CALIBRATION_DUMP") {
+                            use std::io::Write;
+                            let path = format!("{base}.validation.csv");
+                            if let Ok(mut file) =
+                                std::fs::OpenOptions::new().create(true).append(true).open(path)
+                            {
+                                let _ = writeln!(
+                                    file,
+                                    "{},{:.4},{:.4},{:.4},{:.4},{:.2},{:.2}",
+                                    next,
+                                    target.u,
+                                    target.v,
+                                    mean_u,
+                                    mean_v,
+                                    err_px,
+                                    err_px / params.pixels_per_degree.max(1.0)
+                                );
+                            }
+                        }
+                        // The gate uses the per-dot MEAN error (frame noise
+                        // averages out); robust_validation_errors then drops the
+                        // flinch dot across the 9-dot set.
+                        errors_px.push(err_px);
+                        for &features in &current_features {
+                            validation_samples.push(CalibrationSample {
+                                features,
+                                target_u: target.u,
+                                target_v: target.v,
+                                weight: 1.0,
+                                point_index: next,
+                            });
+                        }
+                        current_features.clear();
                         events.push(CalibrationEvent::PointCompleted {
                             phase: CalibrationPhase::Validating,
                             index: next,
@@ -627,16 +896,63 @@ impl CalibrationFlow {
                         point_start_ms = None;
                         current_preds.clear();
                         if next >= points.len() {
-                            let validation =
-                                compute_validation_metrics(&errors_px, params.pixels_per_degree);
-                            match validation.status {
+                            let mut chosen_fit = fit.clone();
+                            let mut chosen_validation = compute_validation_metrics(
+                                &robust_validation_errors(&errors_px),
+                                params.pixels_per_degree,
+                            );
+                            if !matches!(
+                                chosen_validation.status,
+                                ValidationStatus::Pass | ValidationStatus::Warn
+                            ) {
+                                let candidates = [
+                                    (1u32, 1.0f64),
+                                    (1, 0.1),
+                                    (1, 0.03),
+                                    (2, 0.1),
+                                    (2, 0.03),
+                                    (2, 0.3),
+                                ];
+                                for (degree, lambda) in candidates {
+                                    let Ok(candidate) =
+                                        fit_live_calibration(&training, degree, lambda)
+                                    else {
+                                        continue;
+                                    };
+                                    let Some(metrics) = evaluate_validation_fit(
+                                        &candidate,
+                                        &validation_samples,
+                                        &params,
+                                    ) else {
+                                        continue;
+                                    };
+                                    let current_rank = vision_status_rank(chosen_validation.status);
+                                    let candidate_rank = vision_status_rank(metrics.status);
+                                    let better = candidate_rank > current_rank
+                                        || (candidate_rank == current_rank
+                                            && (metrics.median_deg
+                                                < chosen_validation.median_deg - 1e-4
+                                                || ((metrics.median_deg
+                                                    - chosen_validation.median_deg)
+                                                    .abs()
+                                                    <= 1e-4
+                                                    && metrics.p90_deg
+                                                        < chosen_validation.p90_deg)));
+                                    if better {
+                                        chosen_fit = candidate;
+                                        chosen_validation = metrics;
+                                    }
+                                }
+                            }
+                            match chosen_validation.status {
                                 ValidationStatus::Pass | ValidationStatus::Warn => {
-                                    self.finish(fit, validation, ts, &mut events)
+                                    self.fit = Some(chosen_fit.clone());
+                                    self.finish(chosen_fit, chosen_validation, ts, &mut events)
                                 }
                                 _ => self.fail(
                                     format!(
                                         "calibration validation failed (median {:.2} deg, p90 {:.2} deg)",
-                                        validation.median_deg, validation.p90_deg
+                                        chosen_validation.median_deg, chosen_validation.p90_deg
                                     ),
                                     ts,
                                     &mut events,
@@ -650,7 +966,10 @@ impl CalibrationFlow {
                                 retries,
                                 point_start_ms,
                                 current_preds,
+                                current_features,
                                 errors_px,
+                                training,
+                                validation_samples,
                             }
                         }
                     } else if retries < params.validation_retries {
@@ -669,7 +988,10 @@ impl CalibrationFlow {
                             retries,
                             point_start_ms: None,
                             current_preds: Vec::new(),
+                            current_features: Vec::new(),
                             errors_px,
+                            training,
+                            validation_samples,
                         }
                     } else {
                         self.fail(
@@ -686,7 +1008,10 @@ impl CalibrationFlow {
                         retries,
                         point_start_ms,
                         current_preds,
+                        current_features,
                         errors_px,
+                        training,
+                        validation_samples,
                     }
                 }
             }

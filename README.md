@@ -2,7 +2,7 @@
 
 > Webcam gaze control with blink-to-click for the desktop.
 
-**Status: Phase 5 complete** — 168 automated tests (unit, integration, property-based safety invariants, CLI end-to-end), green workspace test suite, and documented end-to-end verification. Default activation chord: `Fn+Space` (see the `Fn` caveat in the user guide). See [docs/test-report.md](docs/test-report.md) and [docs/12-build-plan.md](docs/12-build-plan.md) for details and the remaining hardware checklist.
+**Status: v0.2.0 — live webcam pipeline shipped** — 204 automated tests (unit, integration, property-based safety invariants, CLI end-to-end) plus real-hardware verification: bundled ONNX models (YuNet face detection + MobileGaze gaze estimation, hash-verified at startup), real webcam capture, per-user calibration validated at **median 1.62° / p90 3.36°** (Warn), live blink setup, and a switchable live/demo desktop backend. Default activation chord: `Fn+Space` (see the `Fn` caveat in the user guide). See [docs/test-report.md](docs/test-report.md) for details and the remaining manual acceptance checklist.
 
 ## What it is
 
@@ -86,11 +86,14 @@ Requirements: Rust 1.92+ (stable; pinned via `rust-toolchain.toml`) and Cargo. T
 
 ```bash
 cargo check --workspace
-cargo check -p heimdall-vision --features onnx,camera    # ONNX Runtime + hardware camera features
-cargo run -p heimdall-app -- sim                         # headless end-to-end simulation
+cargo check --workspace --all-targets --features live   # full check incl. camera + ONNX
+cargo test --workspace --features live                   # 204 tests
+cargo run -p heimdall-app --features live -- models verify
+cargo run -p heimdall-app --features live -- camera list
+cargo run -p heimdall-app --features live -- camera check --frames 30
+cargo run -p heimdall-app --features live -- run --arm --once # live CLI session
+cargo run -p heimdall-app -- sim                          # headless end-to-end simulation
 cargo run -p heimdall-research -- info
-cargo run -p heimdall-research -- synth --duration-ms 12000
-cargo run -p heimdall-research -- metrics --errors-px 10,20,30,120 --latencies-ms 50,80,95,200
 ```
 
 Workspace layout: `crates/heimdall-core` (pure domain logic), `heimdall-config`, `heimdall-vision`, `heimdall-platform`, `heimdall-app`, `heimdall-research`, and `src-tauri` (desktop shell + `ui/` webviews). Architecture details live in [docs/01-architecture.md](docs/01-architecture.md); phase plan in [docs/12-build-plan.md](docs/12-build-plan.md).
@@ -98,19 +101,19 @@ Workspace layout: `crates/heimdall-core` (pure domain logic), `heimdall-config`,
 ### Tests
 
 ```bash
-cargo test --workspace                          # 168 tests (unit, integration, property, CLI e2e)
+cargo test --workspace --features live    # 204 tests (unit, integration, property, CLI e2e, live mocks)
 cargo test -p heimdall-core --test safety_property_tests
 ```
 
-The Phase 5 suite covers the activation FSM, chord parsing/detection, tracker math, calibration, blink taxonomy and intent engine, adaptive degradation, encrypted profile storage, blink setup, calibration flow, controller integration (arm → calibrate → track → click → disarm, modifier-leak blocking, pause/timeout, fault recovery, mouse preemption, lifecycle notices), the full simulation runner, both CLI binaries, platform adapters, and property-based safety invariants. See [docs/test-report.md](docs/test-report.md) for coverage details, bugs found during testing, and the hardware/manual checklist.
+The suite covers the activation FSM, chord parsing/detection, tracker math, calibration, blink taxonomy and intent engine, adaptive degradation, encrypted profile storage, blink setup, calibration flow, controller integration (arm → calibrate → track → click → disarm, modifier-leak blocking, pause/timeout, fault recovery, mouse preemption, lifecycle notices), the full simulation runner, both CLI binaries, platform adapters, property-based safety invariants, the YuNet decoder and gaze ONNX decode parity, webcam geometry (synthetic frames), model provisioning/self-heal, the live runtime pump, and the switchable desktop backend wrappers. See [docs/test-report.md](docs/test-report.md) for coverage details, bugs found during testing, and the manual acceptance checklist.
 
 ### Desktop app (Tauri 2)
 
 ```bash
-cargo run -p heimdall-desktop
+cargo run -p heimdall-desktop    # live features enabled by default
 ```
 
-The desktop shell drives every flow with a deterministic **scripted demo vision backend** (no camera needed): use **Start demo session** to watch the 9-point calibration, overlay reticle, dwell ring, dwell/long-blink clicks, prolonged-closure/wink rejection, face-loss pause, and Esc disarm; the **Blink setup** tab runs the guided routine; **Settings**, **Profiles**, **Diagnostics**, and the first-run onboarding wizard are wired to the same Rust controller and encrypted profile store. An always-on-top **status pill** (bottom-right, click-through) shows `HEIMDALL · OFF / ARMING / CALIBRATING / ACTIVE / PAUSED / FAULT` with a pulse and click flash, and the overlay adds a thin colored frame around the screen while a session is armed. Hardware camera capture (`camera` feature, `nokhwa`) and ONNX Runtime inference (`onnx` feature, `ort`) are implemented behind Cargo features; no model artifacts are bundled, and live hardware verification is part of the Phase 5 checklist. See [docs/user-guide.md](docs/user-guide.md), [docs/privacy.md](docs/privacy.md), and [docs/known-limitations.md](docs/known-limitations.md).
+The desktop shell runs a **switchable live/demo backend**. The live backend uses your webcam with the bundled ONNX models (provisioned to `%APPDATA%\heimdall\models` and SHA-256 verified on startup), real OS pointer injection, and the real display/foreground providers; the deterministic **scripted demo backend** remains available for practice without a camera. **Start live session** arms a real session: framing check → 9-point live calibration (900 ms settle + 2 s collect per point; a Warn result pauses with accept/reject) → tracking with dwell / long-blink clicks. **Run live blink setup** opens the camera for ~30 s to derive your personal intentional-blink threshold. The camera opens only while armed or during explicit blink setup and always closes on disarm/stop/quit. An always-on-top **status pill** (bottom-right, click-through) shows `HEIMDALL · OFF / ARMING / CALIBRATING / ACTIVE / PAUSED / FAULT`, and the overlay adds a thin colored frame while a session is armed. See [docs/user-guide.md](docs/user-guide.md), [docs/privacy.md](docs/privacy.md), and [docs/known-limitations.md](docs/known-limitations.md).
 
 ## Open questions to settle before M1
 

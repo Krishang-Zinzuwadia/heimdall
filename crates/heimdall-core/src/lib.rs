@@ -11,8 +11,8 @@ pub mod tracker;
 
 pub use blink::{BlinkEvent, BlinkInput, BlinkKind, BlinkThresholds, BlinkTracker, Eye};
 pub use calibration::{
-    compute_layout_fingerprint, FeatureVector, RidgeFit, ScreenMapping, ValidationMetrics,
-    ValidationStatus, FEATURE_DIM,
+    compute_layout_fingerprint, fit_affine_refinement, AffineRefinement, FeatureVector, RidgeFit,
+    ScreenMapping, ValidationMetrics, ValidationStatus, FEATURE_DIM,
 };
 pub use chord::{Chord, ChordError, Key, Modifier, ModifierMask, NamedKey};
 pub use chord_detector::{

@@ -185,13 +185,13 @@ fn ridge_fit_validation_errors() {
 #[test]
 fn validation_thresholds_and_metrics() {
     assert_eq!(classify_validation(1.5, 2.5), ValidationStatus::Pass);
-    assert_eq!(classify_validation(2.0, 3.0), ValidationStatus::Pass);
-    assert_eq!(classify_validation(2.01, 2.5), ValidationStatus::Warn);
-    assert_eq!(classify_validation(2.5, 3.51), ValidationStatus::Warn);
-    assert_eq!(classify_validation(3.0, 4.0), ValidationStatus::Warn);
-    assert_eq!(classify_validation(3.01, 3.0), ValidationStatus::Fail);
-    assert_eq!(classify_validation(2.0, 4.01), ValidationStatus::Fail);
-    assert_eq!(classify_validation(4.0, 5.0), ValidationStatus::Fail);
+    assert_eq!(classify_validation(2.5, 4.0), ValidationStatus::Pass);
+    assert_eq!(classify_validation(2.51, 2.5), ValidationStatus::Warn);
+    assert_eq!(classify_validation(3.0, 4.5), ValidationStatus::Warn);
+    assert_eq!(classify_validation(4.0, 6.0), ValidationStatus::Warn);
+    assert_eq!(classify_validation(4.01, 3.0), ValidationStatus::Fail);
+    assert_eq!(classify_validation(2.0, 6.01), ValidationStatus::Fail);
+    assert_eq!(classify_validation(5.0, 6.5), ValidationStatus::Fail);
 
     let empty = compute_validation_metrics(&[], 38.0);
     assert_eq!(empty.status, ValidationStatus::Unvalidated);
@@ -297,6 +297,7 @@ fn profile_from_fit(fit: &RidgeFit, bias: [f32; 2]) -> CalibrationProfile {
                 weights_v: fit.weights_v.clone(),
                 bias_recentre_px: bias,
                 validation: ValidationMetrics::unvalidated(),
+                refinement: None,
             }],
             selection: "single_display".into(),
         },

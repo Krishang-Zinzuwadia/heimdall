@@ -641,3 +641,74 @@ fn blink_setup_through_controller_persists_intent_profile() {
     assert!(h.controller.intent_profile().is_some());
     assert!(h.controller.store().load_intent().unwrap().is_some());
 }
+
+#[test]
+fn cursor_trim_nudges_predicts_and_persists() {
+    use heimdall_core::calibration::{
+        CameraRef, DisplayCalibration, FeatureStats, GeometryAssumption, GridSpec, MappingProfile,
+        ModelRef, ProfileStatus, ValidationMetrics, FEATURE_DIM, FEATURE_VERSION,
+        PROFILE_SCHEMA_VERSION,
+    };
+    use heimdall_core::tracker::DisplayRect;
+
+    let mut h = new_harness("cursor-trim");
+    // No calibration yet: trimming is refused.
+    assert!(h.controller.nudge_cursor(20.0, 0.0).is_err());
+
+    // Store a constant-centre profile for display "0".
+    let profile = heimdall_core::calibration::CalibrationProfile {
+        schema_version: PROFILE_SCHEMA_VERSION,
+        profile_id: "profile-trim-test".into(),
+        created_at: "2026-01-01T00:00:00Z".into(),
+        app_version: "0.1.0".into(),
+        model: ModelRef { id: "synthetic".into(), version: "0".into() },
+        feature_version: FEATURE_VERSION,
+        layout_fingerprint: "sha256:test".into(),
+        camera: CameraRef { name: "synthetic".into(), id: "synthetic".into() },
+        geometry_assumption: GeometryAssumption::default(),
+        feature_stats: FeatureStats { mean: vec![0.0; FEATURE_DIM], std: vec![1.0; FEATURE_DIM] },
+        mapping: MappingProfile {
+            kind: "ridge_v1".into(),
+            poly_degree: 2,
+            lambda: 0.01,
+            displays: vec![DisplayCalibration {
+                display_id: "0".into(),
+                rect: DisplayRect { id: 0, x: 0.0, y: 0.0, w: 1920.0, h: 1080.0 },
+                scale: 1.0,
+                grid: GridSpec::default(),
+                weights_u: vec![0.5],
+                weights_v: vec![0.4],
+                bias_recentre_px: [0.0, 0.0],
+                validation: ValidationMetrics::unvalidated(),
+                refinement: None,
+            }],
+            selection: "single_display".into(),
+        },
+        blink_profile_ref: None,
+        status: ProfileStatus::Valid,
+    };
+    h.controller.store().save_calibration(&profile).unwrap();
+    h.controller.reload_profiles();
+    assert_eq!(h.controller.cursor_bias(), Some([0.0, 0.0]));
+
+    // Nudge right 20 px, up 10 px: applied immediately and clamped sane.
+    let bias = h.controller.nudge_cursor(20.0, -10.0).unwrap();
+    assert_eq!(bias, [20.0, -10.0]);
+    assert_eq!(h.controller.cursor_bias(), Some([20.0, -10.0]));
+
+    // Persisted: a fresh load from the store keeps the trim.
+    let stored = h.controller.store().load_calibration().unwrap().expect("profile");
+    assert_eq!(stored.mapping.displays[0].bias_recentre_px, [20.0, -10.0]);
+    h.controller.reload_profiles();
+    assert_eq!(h.controller.cursor_bias(), Some([20.0, -10.0]));
+
+    // Accumulates across nudges.
+    h.controller.nudge_cursor(20.0, 0.0).unwrap();
+    assert_eq!(h.controller.cursor_bias(), Some([40.0, -10.0]));
+
+    // Reset clears and persists.
+    h.controller.reset_cursor_bias().unwrap();
+    assert_eq!(h.controller.cursor_bias(), Some([0.0, 0.0]));
+    let stored = h.controller.store().load_calibration().unwrap().expect("profile");
+    assert_eq!(stored.mapping.displays[0].bias_recentre_px, [0.0, 0.0]);
+}

@@ -18,7 +18,7 @@ use nokhwa::utils::{
 use nokhwa::{query, Camera};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread::JoinHandle;
-use std::time::Instant;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Lists available camera devices as `"index: name"` strings.
 pub fn list_cameras() -> Result<Vec<String>, VisionError> {
@@ -100,7 +100,6 @@ impl FrameSource for NokhwaFrameSource {
                     ))));
                     return;
                 }
-                let started = Instant::now();
                 let mut last_ts = 0u64;
                 let _ = reply_tx.send(ThreadReply::Opened(Ok(())));
                 while let Ok(cmd) = cmd_rx.recv() {
@@ -116,7 +115,11 @@ impl FrameSource for NokhwaFrameSource {
                                 let w = decoded.width();
                                 let h = decoded.height();
                                 let bytes = decoded.into_raw();
-                                let ts = (started.elapsed().as_millis() as u64).max(last_ts);
+                                let now_ms = SystemTime::now()
+                                    .duration_since(UNIX_EPOCH)
+                                    .map(|d| d.as_millis() as u64)
+                                    .unwrap_or(0);
+                                let ts = now_ms.max(last_ts);
                                 last_ts = ts;
                                 Ok((w, h, bytes, ts))
                             })();

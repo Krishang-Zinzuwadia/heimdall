@@ -5,36 +5,51 @@ This page is deliberately honest about what Heimdall does not do (yet).
 ## Accuracy and hardware
 
 - **Plain RGB webcam only.** Accuracy depends on lighting, glasses reflections,
-  head pose, and camera placement. Target: ~2° median after calibration;
-  comfortable clicking is designed for targets ≥ 48 px, with 96 px as the
-  benchmark target. Small 16–32 px icons will be unreliable without zoom.
+  head pose, and camera placement. Real-hardware calibration currently lands
+  in the **Warn** band (median ~1.6°, p90 ~3.4°) — usable, but below the Pass
+  target; comfortable clicking is designed for targets ≥ 48 px, with 96 px as
+  the benchmark target. Small 16–32 px icons will be unreliable without zoom.
+- Glasses and strong backlighting degrade pupil tracking; the left eye is
+  currently less reliable than the right on the reference machine (shadow /
+  eyebrow contribution) — geometry fusion and ONNX gaze compensate.
 - **No IR / depth / pupil tracking.** No liveness or anti-spoof protection.
 - **One face.** Multiple detected faces pause clicks; there is no user
   recognition or multi-user simultaneous tracking.
 - **No custom gaze model training.** Pretrained ONNX models + per-user
   calibration are the v1 design; personalisation is a post-1.0 research track.
 
-## Build status (after Phase 5)
+## Build status (v0.2.0)
 
-- Automated verification: **168 tests** across the workspace (unit,
-  integration, property-based safety invariants, CLI end-to-end) — see
+- Automated verification: **204 tests** across the workspace (unit,
+  integration, property-based safety invariants, CLI end-to-end, live-runtime
+  mocks, desktop backend wrappers) — see
   [test-report.md](test-report.md) for coverage, bugs fixed during testing, and
   the remaining manual/hardware checklist.
-- The desktop shell and `heimdall sim` run with a deterministic **scripted demo
-  vision backend** so all interaction flows are runnable without hardware.
+- The live webcam pipeline is shipped end-to-end: bundled ONNX models (YuNet +
+  MobileGaze) provisioned with SHA-256 verification, real camera capture,
+  per-user calibration validated on real hardware (Warn: median 1.62°, p90
+  3.36°), real OS pointer injection, and a live guided blink setup. The
+  deterministic scripted demo backend remains available for practice without
+  a camera.
 - The **Windows** (low-level hook, SendInput, DPAPI, overlay styles), **Linux
   X11** (XGrabKey, XTest, RandR — compile-checked for the Linux target), and
   **macOS** (CGEventTap/CGEvent via raw FFI — compile-checked for the macOS
   target) adapters are implemented behind the platform traits.
-- **ONNX Runtime (`ort`) and hardware camera (`nokhwa`)** are implemented
-  behind the `onnx` and `camera` Cargo features and compile-checked on Windows.
-- **No model artifacts are bundled.** The live desktop runtime
-  (`heimdall run` and the desktop app's real backend) is not yet wired to
-  camera + ONNX end-to-end; that requires model artifacts conforming to the
-  manifest contracts (`box5`, `geometry_v1`, L2CS-style gaze bins) and a
-  hardware-host smoke test.
+- **ONNX Runtime (`ort`, statically linked) and hardware camera (`nokhwa`)**
+  are enabled by default in the desktop app and via the `live` feature in the
+  CLI.
+- The desktop executable is **unsigned**; SmartScreen may warn on first
+  launch.
 - macOS and Linux adapters are compile-checked, not hardware-tested in this
   environment; see the Phase 5 manual HIL checklist.
+
+## Model license caveat
+
+The bundled gaze weights (MobileGaze MobileOne S0) are MIT-licensed code but
+trained on **Gaze360**, whose dataset terms are research-only. Personal/local
+use is the current context; redistributing the weights in a commercial
+product may require a cleanly licensed or retrained model (see
+`THIRD_PARTY_NOTICES.md` and [privacy.md](privacy.md)).
 
 ## Interaction
 

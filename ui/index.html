@@ -15,11 +15,7 @@
       </div>
       <div class="status-cluster">
         <span id="state-pill" class="pill state-disarmed">Disarmed</span>
-        <span
-          class="badge"
-          title="Phase 3 drives every flow with a deterministic scripted vision backend; the camera + ONNX pipeline arrives in Phase 4."
-          >demo backend</span
-        >
+        <span id="backend-badge" class="badge live" title="LIVE: real webcam + ONNX gaze pipeline. DEMO: deterministic scripted backend.">live</span>
       </div>
     </header>
 
@@ -35,36 +31,63 @@
     <main class="content">
       <!-- Session -->
       <section class="tab-panel active" id="tab-session">
-        <div class="grid two">
+        <div id="live-notice" class="notice err hidden"></div>
+        <div class="card" style="margin-bottom: 14px">
+          <div class="hero-state" id="session-state">—</div>
+          <div class="hero-sub" id="session-hint">Arm a live gaze session with your chord, or start one below.</div>
+          <div class="chips">
+            <span class="chip" id="chip-backend">—</span>
+            <span class="chip" id="chip-models">—</span>
+            <span class="chip" id="chip-camera">—</span>
+            <span class="chip" id="chip-listener">—</span>
+            <span class="chip" id="chip-live-thread">—</span>
+            <span class="chip" id="chip-blink">—</span>
+          </div>
+          <div class="big-actions">
+            <button id="btn-start-live" class="primary">Start live session</button>
+            <button id="btn-start-demo">Run demo</button>
+            <button id="btn-stop-session">Stop / disarm</button>
+          </div>
+          <p class="muted small" style="margin: 6px 0 0">
+            The camera opens only while armed and closes on disarm. The demo runs the same flows with a
+            scripted backend, no camera needed.
+          </p>
+        </div>
+
+        <div class="grid">
           <div class="card">
-            <h2>Session control</h2>
-            <p class="muted">
-              Arms a gaze session, runs the 9-point calibration if no profile is stored, then plays the
-              scripted tracking demo: two dwell clicks, a long-blink click, a prolonged closure
-              (ignored), a wink (ignored with right-click off), and a face-loss pause/resume.
-            </p>
-            <div class="row">
-              <button id="btn-start-demo" class="primary">Start demo session</button>
-              <button id="btn-stop-demo">Stop / disarm</button>
+            <h2>Live activity</h2>
+            <div id="activity-status" class="muted">Idle. Start a session to see live events.</div>
+            <h3>Clicks</h3>
+            <ol id="clicks-list" class="list"></ol>
+            <div class="row small">
+              <button id="btn-clear-activity" class="ghost">Clear activity</button>
             </div>
-            <div class="kv"><span>State</span><strong id="session-state">—</strong></div>
+          </div>
+
+          <div class="card">
+            <h2>Session stats</h2>
             <div class="kv"><span>Epoch</span><strong id="session-epoch">—</strong></div>
             <div class="kv"><span>Frames processed</span><strong id="session-frames">—</strong></div>
             <div class="kv"><span>Clicks injected</span><strong id="session-clicks">—</strong></div>
             <div class="kv"><span>Calibration</span><strong id="session-cal">—</strong></div>
-          </div>
-
-          <div class="card">
-            <h2>Live activity</h2>
-            <div id="activity-status" class="muted">Idle. Start the demo session to see live events.</div>
-            <ol id="clicks-list" class="list"></ol>
-            <div class="row small">
-              <button id="btn-clear-activity">Clear activity</button>
+            <h3>Cursor trim</h3>
+            <p class="muted small">
+              Reticle sitting consistently off from where you look? Nudge it into place — applies
+              immediately, saved per display.
+            </p>
+            <div class="row" id="trim-pad">
+              <button data-trim="0,-20" title="Up 20px">&#9650;</button>
+              <button data-trim="-20,0" title="Left 20px">&#9664;</button>
+              <button data-trim="20,0" title="Right 20px">&#9654;</button>
+              <button data-trim="0,20" title="Down 20px">&#9660;</button>
+              <button id="btn-trim-reset" class="ghost">Reset</button>
+              <span id="trim-offset" class="muted mono"></span>
             </div>
           </div>
         </div>
 
-        <div class="card">
+        <div class="card" style="margin-top: 14px">
           <h2>Event feed</h2>
           <div id="event-feed" class="event-feed"><span class="muted">No events yet.</span></div>
         </div>
@@ -96,7 +119,8 @@
               </div>
             </div>
             <div class="row">
-              <button id="btn-recalibrate" class="primary">Run calibration demo (recalibrate)</button>
+              <button id="btn-recalibrate-live" class="primary">Recalibrate (live)</button>
+              <button id="btn-recalibrate">Run calibration demo</button>
               <button id="btn-rollback-cal">Rollback last</button>
               <button id="btn-delete-cal" class="danger">Delete calibration</button>
             </div>
@@ -106,9 +130,9 @@
             <h2>How calibration works</h2>
             <ul class="bullets">
               <li><strong>Framing check</strong> — a stable face for 1 s before starting.</li>
-              <li><strong>9 training points</strong> — centre first, then corners/edges; each point ignores the first 300 ms and collects for 900 ms (minimum 12 valid samples, automatic retry).</li>
-              <li><strong>Ridge fit</strong> — degree-2 polynomial regression over the 19-dim feature vector with grouped leave-one-point-out lambda selection and one outlier-rejection refit.</li>
-              <li><strong>5 validation points</strong> — held off the training grid; Pass ≤ 2.0° median and ≤ 3.0° p90, Warn ≤ 3.0° / ≤ 4.0°, otherwise Fail.</li>
+              <li><strong>9 training points</strong> — centre first, then corners/edges; each point waits 900 ms to settle (reaction lag is discarded) and collects for 2 s (minimum 12 valid samples, automatic retry).</li>
+              <li><strong>Robust fit</strong> — trimmed per-point feature aggregation with candidate linear/quadratic ridge fits selected against the validation points.</li>
+              <li><strong>5 validation points</strong> — held off the training grid; Pass ≤ 2.0° median and ≤ 3.0° p90, Warn ≤ 3.0° / ≤ 4.0°, otherwise Fail. Warn pauses so you can accept or reject it.</li>
               <li><strong>Encrypted profile</strong> — ChaCha20-Poly1305 with a DPAPI-wrapped master key on Windows; last 3 profiles kept for rollback.</li>
             </ul>
             <div class="kv"><span>Live calibration state</span><strong id="cal-live">—</strong></div>
@@ -132,9 +156,11 @@
               <div class="kv"><span>Right-click gesture (config)</span><strong id="blink-rc-config">—</strong></div>
             </div>
             <div class="row">
-              <button id="btn-run-blink-setup" class="primary">Run blink setup demo</button>
+              <button id="btn-run-blink-live" class="primary">Run live blink setup</button>
+              <button id="btn-run-blink-setup">Run blink setup demo</button>
               <button id="btn-delete-intent">Delete blink profile</button>
             </div>
+            <p class="muted">Live setup opens the camera for about 30 seconds and always closes it afterwards.</p>
           </div>
 
           <div class="card">
@@ -202,6 +228,18 @@
               <label class="check"><input id="s-overlay" type="checkbox" /> Show overlay HUD</label>
               <label class="check"><input id="s-debug" type="checkbox" /> Debug recording (local only, off by default)</label>
             </fieldset>
+            <fieldset>
+              <legend>Camera</legend>
+              <label>Camera
+                <select id="s-camera-index"></select>
+              </label>
+              <div class="row small">
+                <button type="button" id="btn-refresh-cameras">Refresh camera list</button>
+              </div>
+              <label>Width (px) <input id="s-camera-width" type="number" min="160" max="1920" step="2" /></label>
+              <label>Height (px) <input id="s-camera-height" type="number" min="120" max="1080" step="2" /></label>
+              <label>FPS <input id="s-camera-fps" type="number" min="5" max="60" /></label>
+            </fieldset>
           </div>
           <div class="row">
             <button type="submit" class="primary">Save settings</button>
@@ -247,7 +285,14 @@
           <div class="card">
             <h2>Runtime</h2>
             <div class="kv"><span>State</span><strong id="diag-state">—</strong></div>
+            <div class="kv"><span>Backend</span><strong id="diag-backend">—</strong></div>
             <div class="kv"><span>Vision backend</span><strong id="diag-vision">—</strong></div>
+            <div class="kv"><span>Pointer backend</span><strong id="diag-pointer-backend">—</strong></div>
+            <div class="kv"><span>Models</span><strong id="diag-models">—</strong></div>
+            <div class="kv"><span>Camera</span><strong id="diag-camera">—</strong></div>
+            <div class="kv"><span>Hotkey listener</span><strong id="diag-listener">—</strong></div>
+            <div class="kv"><span>Live runtime thread</span><strong id="diag-live-thread">—</strong></div>
+            <div class="kv"><span>Live error</span><strong id="diag-live-error">—</strong></div>
             <div class="kv"><span>Platform</span><strong id="diag-platform">—</strong></div>
             <div class="kv"><span>Version</span><strong id="diag-version">—</strong></div>
             <div class="kv"><span>Pointer actions / clicks</span><strong id="diag-pointer">—</strong></div>
@@ -295,7 +340,7 @@
         <div class="onb-step" data-step="1">
           <h3>1 · How it works</h3>
           <p>Heimdall arms a short-lived gaze session when you press a keyboard chord (default <code>Fn+Space</code>). While armed, it moves the pointer to where you look and clicks with a dwell or an intentional long blink. Press the chord or <code>Esc</code> to disarm — the camera and all tracking stop immediately.</p>
-          <p class="muted">This build runs every flow with a deterministic scripted vision backend, so you can explore the full UI without a camera. On keyboards/OSes where <code>Fn</code> is not visible to the OS, set the fallback chord (e.g. <code>Ctrl+Alt+Space</code>) in Settings. Live camera + ONNX wiring remains on the Phase 5 hardware checklist.</p>
+          <p class="muted">The live backend uses your webcam with bundled ONNX models (YuNet face detection + gaze estimation) and per-user calibration. The scripted demo remains available for practice without a camera. On keyboards/OSes where <code>Fn</code> is not visible to the OS, set the fallback chord (e.g. <code>Ctrl+Alt+Space</code>) in Settings.</p>
           <div class="row"><button class="primary" id="onb-next-1">Continue</button></div>
         </div>
 
@@ -303,38 +348,41 @@
           <h3>2 · Permissions &amp; privacy</h3>
           <p>Everything is local-only: camera frames are never written to disk by default, profiles are encrypted on this device, and nothing is uploaded.</p>
           <ul class="bullets">
-            <li>Camera: opened only while a gaze session is armed (hard state gate).</li>
+            <li>Camera: opened only while a gaze session is armed or during the explicit ~30 s blink setup (hard state gate).</li>
             <li>Activation key: a global chord listener is required so the session can be armed from any app.</li>
-            <li>Pointer/click injection: the desktop shell uses a recording backend in this phase; real OS injection lands with the live runtime.</li>
+            <li>Pointer/click injection: the live backend uses real OS input injection; the demo backend only records.</li>
           </ul>
           <div class="row"><button class="primary" id="onb-next-2">Continue</button></div>
         </div>
 
         <div class="onb-step hidden" data-step="3">
           <h3>3 · Calibrate</h3>
-          <p>Calibration fits the 19-dim gaze/head/iris feature vector to your screen with a 9-point grid and 5 validation points. It takes about 30 seconds for a real user; the demo runs it in a few seconds.</p>
+          <p>Calibration fits the 19-dim gaze/head/iris feature vector to your screen with a 9-point grid and 5 validation points. Live calibration takes about 45 seconds (900 ms settle + 2 s collect per point); the demo runs it in a few seconds.</p>
           <p class="muted" id="onb-cal-state">No calibration stored yet.</p>
           <div class="row">
-            <button class="primary" id="onb-run-cal">Run calibration demo</button>
+            <button class="primary" id="onb-run-cal">Calibrate (live)</button>
+            <button id="onb-run-cal-demo">Run calibration demo</button>
             <button id="onb-next-3" disabled>Continue</button>
           </div>
         </div>
 
         <div class="onb-step hidden" data-step="4">
           <h3>4 · Tune blink intent</h3>
-          <p>The blink setup measures your natural blink durations, three long-blink trials, and optional wink trials to derive a personal intentional-blink threshold.</p>
+          <p>The blink setup measures your natural blink durations, three long-blink trials, and optional wink trials to derive a personal intentional-blink threshold. The live routine opens the camera for about 30 seconds.</p>
           <p class="muted" id="onb-blink-state">No blink profile stored yet.</p>
           <div class="row">
-            <button class="primary" id="onb-run-blink">Run blink setup demo</button>
+            <button class="primary" id="onb-run-blink">Run live blink setup</button>
+            <button id="onb-run-blink-demo">Run blink setup demo</button>
             <button id="onb-next-4" disabled>Continue</button>
           </div>
         </div>
 
         <div class="onb-step hidden" data-step="5">
           <h3>5 · Practice</h3>
-          <p>Start the demo session to watch the overlay reticle, dwell ring, click pulses, and the pause/resume flow while the scripted session runs. When you are done, open Settings to customise the chord, dwell, blink thresholds, and cursor smoothing.</p>
+          <p>Start a live session to watch the overlay reticle, dwell ring, click pulses, and the pause/resume flow with your own face — or run the scripted demo to practice without a camera. When you are done, open Settings to customise the chord, dwell, blink thresholds, camera, and cursor smoothing.</p>
           <div class="row">
-            <button class="primary" id="onb-run-practice">Start demo session</button>
+            <button class="primary" id="onb-run-practice">Start live session</button>
+            <button id="onb-run-practice-demo">Start demo session</button>
             <button id="onb-finish">Finish</button>
           </div>
         </div>

@@ -38,6 +38,10 @@ fn default_true() -> bool {
     true
 }
 
+fn default_input_scale() -> f32 {
+    1.0
+}
+
 /// Kind of model artifact.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -56,6 +60,8 @@ pub struct ModelInputSpec {
     pub channels: u32,
     #[serde(default = "default_true")]
     pub rgb: bool,
+    #[serde(default = "default_input_scale")]
+    pub scale: f32,
     #[serde(default)]
     pub mean: Vec<f32>,
     #[serde(default)]
@@ -95,6 +101,8 @@ pub struct ModelEntry {
     pub output: Option<ModelOutputSpec>,
     #[serde(default)]
     pub labels: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub crop_expand: Option<f32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub license: Option<String>,
 }
@@ -191,5 +199,20 @@ impl ModelManifest {
             self.verify_entry(base_dir, entry)?;
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bundled_manifest_parses_and_verifies_assets() {
+        let manifest = ModelManifest::parse(include_str!("../../../assets/models/manifest.json"))
+            .expect("bundled manifest parses");
+        let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/models");
+        manifest.verify_all(&base).expect("bundled model hashes match manifest");
+        assert!(manifest.entry_of_kind(ModelKind::FaceDetector).is_some());
+        assert!(manifest.entry_of_kind(ModelKind::GazeEstimator).is_some());
     }
 }

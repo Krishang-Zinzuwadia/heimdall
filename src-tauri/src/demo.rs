@@ -29,7 +29,9 @@ pub enum DemoMode {
     BlinkSetup,
 }
 
-/// Starts a demo thread if none is running.
+/// Starts a demo thread if none is running. While the demo owns the
+/// controller, the shared `demo_mode` flag routes the switchable backends to
+/// the scripted vision + recording pointer; the live runtime thread parks.
 pub fn spawn_demo(app: AppHandle, mode: DemoMode) {
     let state = app.state::<AppState>();
     if state.demo_running.swap(true, Ordering::SeqCst) {
@@ -37,6 +39,7 @@ pub fn spawn_demo(app: AppHandle, mode: DemoMode) {
         return;
     }
     state.demo_abort.store(false, Ordering::SeqCst);
+    state.demo_mode.store(true, Ordering::SeqCst);
     let handle = app.clone();
     let spawned = std::thread::Builder::new().name("heimdall-demo".into()).spawn(move || {
         match mode {
@@ -44,6 +47,7 @@ pub fn spawn_demo(app: AppHandle, mode: DemoMode) {
             DemoMode::BlinkSetup => run_blink_setup(&handle),
         }
         let state = handle.state::<AppState>();
+        state.demo_mode.store(false, Ordering::SeqCst);
         state.demo_running.store(false, Ordering::SeqCst);
         let _ = handle.emit(
             "heimdall://demo-finished",
@@ -54,12 +58,14 @@ pub fn spawn_demo(app: AppHandle, mode: DemoMode) {
         );
     });
     if spawned.is_err() {
+        state.demo_mode.store(false, Ordering::SeqCst);
         state.demo_running.store(false, Ordering::SeqCst);
         let _ = app.emit("heimdall://toast", "Failed to start the demo thread.");
     }
 }
 
-/// Requests the running demo/session to stop and disarms immediately.
+/// Requests the running session (demo or live) to stop: aborts any demo or
+/// blink routine and disarms immediately.
 pub fn request_stop(app: &AppHandle) {
     let state = app.state::<AppState>();
     state.demo_abort.store(true, Ordering::SeqCst);
@@ -74,6 +80,262 @@ pub fn request_stop(app: &AppHandle) {
         Err(_) => Vec::new(),
     };
     emit_controller_events(app, events);
+}
+
+/// Stop/disarm semantics for the UI: same as [`request_stop`] (kept for
+/// compatibility with existing JS callers that invoke `stop_demo`).
+pub fn stop_session(app: &AppHandle) {
+    request_stop(app);
+}
+
+/// Rejects a live action when a demo session or blink routine owns the
+/// controller, or the controller is armed.
+fn live_busy(app: &AppHandle) -> Result<(), String> {
+    let state = app.state::<AppState>();
+    if state.demo_running.load(Ordering::SeqCst) {
+        return Err("A demo session is running. Stop it first.".into());
+    }
+    if state.blink_running.load(Ordering::SeqCst) {
+        return Err("Blink setup is running. Wait for it to finish or stop it.".into());
+    }
+    match state.controller.lock() {
+        Ok(ctrl) => {
+            if ctrl.state().is_armed() {
+                return Err("A session is already armed. Disarm it first.".into());
+            }
+        }
+        Err(_) => return Err("controller lock poisoned".into()),
+    }
+    Ok(())
+}
+
+/// Starts a live armed session: rejects when a demo/blink routine runs or the
+/// controller is already armed, then sends the activation chord action. The
+/// persistent live runtime thread pumps the camera from here.
+pub fn start_live_session(app: AppHandle) -> Result<(), String> {
+    live_busy(&app)?;
+    {
+        let state = app.state::<AppState>();
+        let lock = state.live_error.lock();
+        if let Ok(slot) = &lock {
+            if let Some(err) = slot.as_ref() {
+                // Only refuse when the error prevents a live session (vision,
+                // pointer, listener); stale notices are cleared on start.
+                let err = err.clone();
+                if err.contains("live vision unavailable")
+                    || err.contains("live pointer unavailable")
+                    || err.contains("model provisioning failed")
+                {
+                    return Err(err);
+                }
+            }
+        }
+    }
+    let action = {
+        let state = app.state::<AppState>();
+        state
+            .controller
+            .lock()
+            .map(|ctrl| {
+                if ctrl.config().hotkey.mode == heimdall_config::HotkeyMode::Hold {
+                    ChordAction::HoldEngaged
+                } else {
+                    ChordAction::Toggle
+                }
+            })
+            .map_err(|_| "controller lock poisoned".to_string())?
+    };
+    let events = {
+        let state = app.state::<AppState>();
+        let result = state
+            .controller
+            .lock()
+            .map(|mut ctrl| ctrl.handle_chord_action(action, now_ms()))
+            .map_err(|_| "controller lock poisoned".to_string())?;
+        result
+    };
+    emit_controller_events(&app, events);
+    Ok(())
+}
+
+/// Starts the live guided blink setup (~30 s, camera opens only for the
+/// routine and always closes afterwards). Uses its own camera + vision
+/// session, locking the controller only briefly per frame.
+pub fn start_live_blink_setup(app: AppHandle) -> Result<(), String> {
+    live_busy(&app)?;
+    let state = app.state::<AppState>();
+    if state.blink_running.swap(true, Ordering::SeqCst) {
+        return Err("Blink setup is already running.".into());
+    }
+    state.demo_abort.store(false, Ordering::SeqCst);
+    let handle = app.clone();
+    let spawned = std::thread::Builder::new().name("heimdall-blink-live".into()).spawn(move || {
+        run_live_blink_setup(&handle);
+        let state = handle.state::<AppState>();
+        state.blink_running.store(false, Ordering::SeqCst);
+    });
+    if spawned.is_err() {
+        state.blink_running.store(false, Ordering::SeqCst);
+        return Err("Failed to start the blink setup thread.".into());
+    }
+    Ok(())
+}
+
+/// Live blink setup driver: independent `WebcamVision` (no gaze model) +
+/// `NokhwaFrameSource`, controller locked briefly per frame. Mirrors
+/// `heimdall_app::live::drive_blink_setup` without holding the controller
+/// mutex for the whole routine.
+fn run_live_blink_setup(app: &AppHandle) {
+    use heimdall_vision::camera_nokhwa::NokhwaFrameSource;
+    use heimdall_vision::{FrameSource, VisionProcessor};
+
+    let (paths, camera_cfg, min_face_ratio, epoch) = {
+        let state = app.state::<AppState>();
+        let ctrl = match state.controller.lock() {
+            Ok(guard) => guard,
+            Err(_) => return,
+        };
+        let paths = state.paths.clone();
+        let cfg = ctrl.config().camera.clone();
+        let ratio = ctrl.config().vision.min_face_ratio;
+        (paths, cfg, ratio, ctrl.epoch())
+    };
+
+    let mut vision = match heimdall_app::live::build_webcam_vision(&paths, min_face_ratio, false) {
+        Ok(vision) => vision,
+        Err(e) => {
+            let _ = app.emit("heimdall://toast", format!("Blink setup failed: {e}"));
+            crate::live_runtime::set_live_error(app, format!("blink setup vision: {e}"));
+            return;
+        }
+    };
+    let mut camera = NokhwaFrameSource::new(
+        camera_cfg.index,
+        camera_cfg.width,
+        camera_cfg.height,
+        camera_cfg.fps,
+    );
+
+    // Start the routine (controller state must be Disarmed — checked by caller).
+    let start_events = {
+        let state = app.state::<AppState>();
+        state
+            .controller
+            .lock()
+            .map(|mut ctrl| ctrl.start_blink_setup(now_ms(), BlinkSetupParams::default()))
+            .unwrap_or_default()
+    };
+    emit_controller_events(app, start_events);
+
+    let camera_result = camera.open(epoch);
+    if let Err(e) = camera_result {
+        let _ = app.emit("heimdall://toast", format!("Blink setup camera error: {e}"));
+        let state = app.state::<AppState>();
+        let lock = state.controller.lock();
+        if let Ok(mut ctrl) = lock {
+            ctrl.abort_blink_setup();
+        }
+        return;
+    }
+
+    let mut success = false;
+    let mut failure: Option<String> = None;
+    loop {
+        if app.state::<AppState>().demo_abort.load(Ordering::SeqCst) {
+            break;
+        }
+        let frame = match camera.next_frame() {
+            Ok(Some(frame)) => frame,
+            Ok(None) => {
+                failure = Some("camera returned no frame".into());
+                break;
+            }
+            Err(err) => {
+                failure = Some(format!("camera error: {err}"));
+                break;
+            }
+        };
+        let output = match vision.process(&frame) {
+            Ok(output) => output,
+            Err(err) => {
+                failure = Some(format!("vision error: {err}"));
+                break;
+            }
+        };
+        let (events, phase) = {
+            let state = app.state::<AppState>();
+            let lock = state.controller.lock();
+            match lock {
+                Ok(mut ctrl) => {
+                    let events = ctrl.update_blink_setup(
+                        frame.ts_ms,
+                        output.blink.left,
+                        output.blink.right,
+                        output.face_present && output.blink.observed(),
+                    );
+                    let phase = ctrl.blink_setup_phase();
+                    (events, phase)
+                }
+                Err(_) => (Vec::new(), None),
+            }
+        };
+        for event in &events {
+            if let ControllerEvent::BlinkSetup(
+                heimdall_app::blink_setup::BlinkSetupEvent::Completed { .. },
+            ) = event
+            {
+                success = true;
+            }
+        }
+        emit_controller_events(app, events);
+        if phase.is_none() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(15));
+    }
+
+    // Always close the camera (privacy invariant) and settle the routine.
+    camera.close();
+    {
+        let state = app.state::<AppState>();
+        let lock = state.controller.lock();
+        if let Ok(mut ctrl) = lock {
+            if app.state::<AppState>().demo_abort.load(Ordering::SeqCst) || failure.is_some() {
+                ctrl.abort_blink_setup();
+            }
+        }
+    }
+    if let Some(err) = failure {
+        let _ = app.emit("heimdall://toast", format!("Blink setup failed: {err}"));
+    } else {
+        let _ = app.emit(
+            "heimdall://toast",
+            if success { "Live blink setup complete." } else { "Live blink setup stopped." },
+        );
+    }
+}
+
+/// Live recalibration: rejects busy states, deletes the stored calibration,
+/// reloads profiles, and arms a fresh live calibration session.
+pub fn recalibrate_live(app: AppHandle) -> Result<(), String> {
+    live_busy(&app)?;
+    if let Err(err) = app
+        .state::<AppState>()
+        .store
+        .delete_calibration()
+        .map_err(|e| format!("could not clear calibration: {e}"))
+    {
+        let _ = app.emit("heimdall://toast", err);
+        return Err("could not clear the stored calibration".into());
+    }
+    {
+        let state = app.state::<AppState>();
+        let lock = state.controller.lock();
+        if let Ok(mut ctrl) = lock {
+            ctrl.reload_profiles();
+        }
+    }
+    start_live_session(app)
 }
 
 /// Deletes the stored calibration, reloads profiles, and starts a calibration demo.

@@ -3,9 +3,10 @@
 //! Loads models from a SHA-256-verified [`ModelManifest`] and implements the
 //! [`FaceDetector`], [`LandmarkDetector`], and [`GazeEstimator`] traits:
 //!
-//! * `OnnxGazeEstimator` expects the manifest `output` layout
-//!   `[yaw_bins..., pitch_bins...]` optionally followed by two regression
-//!   values, and uses [`decode_gaze_bins`] with the manifest angle ranges.
+//! * `OnnxGazeEstimator` accepts either one flattened output tensor
+//!   `[yaw_bins..., pitch_bins..., yaw_reg?, pitch_reg?]` or separate yaw/pitch
+//!   output tensors, splits them with [`split_gaze_outputs`], and decodes with
+//!   [`decode_gaze_bins`] using the manifest angle ranges.
 //! * `OnnxFaceDetector` expects a single-face `5`-value normalised output
 //!   `[x, y, w, h, confidence]` (`output.kind = "box5"`).
 //! * `OnnxLandmarkDetector` expects the `geometry_v1` contract:
@@ -18,7 +19,7 @@
 //! input shape, normalisation, output kind, and angle ranges so the runtime
 //! stays model-agnostic.
 
-use crate::decode::decode_gaze_bins;
+use crate::decode::{decode_gaze_bins, split_gaze_outputs};
 use crate::frame::Frame;
 use crate::manifest::{ModelEntry, ModelInputSpec, ModelManifest, ModelOutputSpec};
 use crate::observation::{
@@ -284,7 +285,13 @@ impl OnnxGazeEstimator {
             .clone()
             .ok_or_else(|| model_err(format!("model {} has no output spec", entry.id)))?;
         let model = runtime.load(manifest, base_dir, entry)?;
-        Ok(Self { model, input, output, expand: 0.25, id: entry.id.clone() })
+        Ok(Self {
+            model,
+            input,
+            output,
+            expand: entry.crop_expand.unwrap_or(0.25),
+            id: entry.id.clone(),
+        })
     }
 }
 
@@ -308,26 +315,19 @@ impl GazeEstimator for OnnxGazeEstimator {
             self.input.width as usize,
         ];
         let outputs = self.model.run_f32(shape, data)?;
-        let flat = outputs.first().map(|v| v.as_slice()).unwrap_or(&[]);
         let bins = self.output.bins.max(1) as usize;
-        if flat.len() < bins * 2 {
-            return Err(inference_err(format!(
-                "gaze model {} output has {} values, expected at least {} (yaw/pitch bins)",
-                self.id,
-                flat.len(),
-                bins * 2
-            )));
-        }
-        let yaw_logits = &flat[..bins];
-        let pitch_logits = &flat[bins..bins * 2];
-        let (yaw_reg, pitch_reg) = if flat.len() >= bins * 2 + 2 {
-            (Some(flat[bins * 2]), Some(flat[bins * 2 + 1]))
-        } else {
-            (None, None)
-        };
+        let split = split_gaze_outputs(&outputs, self.model.output_names(), bins)
+            .map_err(|message| inference_err(format!("gaze model {}: {message}", self.id)))?;
         let yaw_range = (self.output.yaw_range_deg[0], self.output.yaw_range_deg[1]);
         let pitch_range = (self.output.pitch_range_deg[0], self.output.pitch_range_deg[1]);
-        Ok(decode_gaze_bins(yaw_logits, pitch_logits, yaw_reg, pitch_reg, yaw_range, pitch_range))
+        Ok(decode_gaze_bins(
+            split.yaw,
+            split.pitch,
+            split.yaw_reg,
+            split.pitch_reg,
+            yaw_range,
+            pitch_range,
+        ))
     }
 
     fn name(&self) -> &str {

@@ -422,3 +422,34 @@ fn saving_invalid_config_is_rejected() {
     assert!(!paths.config_file().exists());
     let _ = std::fs::remove_dir_all(&root);
 }
+
+#[test]
+fn camera_config_defaults_parse_and_validate() {
+    let defaults = Config::default();
+    assert_eq!(defaults.camera.index, 0);
+    assert_eq!(defaults.camera.width, 640);
+    assert_eq!(defaults.camera.height, 480);
+    assert_eq!(defaults.camera.fps, 30);
+
+    let parsed = Config::load_from_str(
+        "schema_version = 1\n[camera]\nindex = 1\nwidth = 800\nheight = 600\nfps = 25\n",
+    )
+    .unwrap();
+    assert_eq!(parsed.camera.index, 1);
+    assert_eq!(parsed.camera.width, 800);
+    assert_eq!(parsed.camera.height, 600);
+    assert_eq!(parsed.camera.fps, 25);
+
+    let mut bad_width = Config::default();
+    bad_width.camera.width = 100;
+    let issues = bad_width.validate().unwrap_err();
+    assert!(issues.iter().any(|i| i.field == "camera.width"));
+
+    let mut bad_height = Config::default();
+    bad_height.camera.height = 2000;
+    assert!(bad_height.validate().unwrap_err().iter().any(|i| i.field == "camera.height"));
+
+    let mut bad_fps = Config::default();
+    bad_fps.camera.fps = 120;
+    assert!(bad_fps.validate().unwrap_err().iter().any(|i| i.field == "camera.fps"));
+}

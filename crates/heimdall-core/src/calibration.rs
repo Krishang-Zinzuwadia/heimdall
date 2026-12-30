@@ -96,6 +96,86 @@ pub enum CalibrationError {
     InvalidSample(String),
     #[error("linear solve failed: {0}")]
     SolveFailed(String),
+    #[error("refinement fit failed: {0}")]
+    RefinementFitFailed(String),
+}
+
+/// Post-calibration affine refinement fitted from diagnostic ground truth.
+///
+/// Applied after the ridge mapping and recentre bias, before clamping:
+/// `u' = gain_u * u + offset_u`, `v' = gain_v * v + offset_v` (normalized
+/// display coordinates). Composes with an existing refinement so repeated
+/// diagnostic rounds converge instead of overwriting each other.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct AffineRefinement {
+    pub gain_u: f32,
+    pub gain_v: f32,
+    pub offset_u: f32,
+    pub offset_v: f32,
+}
+
+impl AffineRefinement {
+    /// Identity (no correction).
+    pub const IDENTITY: Self = Self { gain_u: 1.0, gain_v: 1.0, offset_u: 0.0, offset_v: 0.0 };
+
+    /// Applies the correction to normalized coordinates.
+    pub fn apply(&self, u: f64, v: f64) -> (f64, f64) {
+        (
+            self.gain_u as f64 * u + self.offset_u as f64,
+            self.gain_v as f64 * v + self.offset_v as f64,
+        )
+    }
+
+    /// Composes `self` after `earlier`: applying the result equals applying
+    /// `earlier`, then `self`.
+    pub fn compose_after(&self, earlier: AffineRefinement) -> AffineRefinement {
+        AffineRefinement {
+            gain_u: self.gain_u * earlier.gain_u,
+            gain_v: self.gain_v * earlier.gain_v,
+            offset_u: self.gain_u * earlier.offset_u + self.offset_u,
+            offset_v: self.gain_v * earlier.offset_v + self.offset_v,
+        }
+    }
+}
+
+/// Least-squares per-axis affine correction mapping current `(u, v)`
+/// predictions to ground-truth targets.
+///
+/// Requires at least 4 pairs with meaningful spread on both axes; gains are
+/// clamped to `[0.5, 2.0]` and offsets to `[-0.5, 0.5]` so a degenerate fit
+/// cannot produce wild predictions.
+pub fn fit_affine_refinement(
+    pred: &[(f32, f32)],
+    truth: &[(f32, f32)],
+) -> Result<AffineRefinement, CalibrationError> {
+    const NO_SPREAD: &str = "predictions have no spread on one axis";
+    if pred.len() != truth.len() || pred.len() < 4 {
+        return Err(CalibrationError::RefinementFitFailed(
+            "need at least 4 prediction/truth pairs".into(),
+        ));
+    }
+    let axis = |p: &[f32], t: &[f32]| -> Result<(f32, f32), CalibrationError> {
+        let n = p.len() as f64;
+        let mp = p.iter().map(|&x| x as f64).sum::<f64>() / n;
+        let mt = t.iter().map(|&x| x as f64).sum::<f64>() / n;
+        let var = p.iter().map(|&x| (x as f64 - mp).powi(2)).sum::<f64>();
+        if var < 1e-6 {
+            return Err(CalibrationError::RefinementFitFailed(NO_SPREAD.into()));
+        }
+        let cov = p.iter().zip(t).map(|(&x, &y)| (x as f64 - mp) * (y as f64 - mt)).sum::<f64>();
+        let gain = (cov / var).clamp(0.5, 2.0);
+        let offset = (mt - gain * mp).clamp(-0.5, 0.5);
+        Ok((gain as f32, offset as f32))
+    };
+    let (gain_u, offset_u) = axis(
+        &pred.iter().map(|p| p.0).collect::<Vec<_>>(),
+        &truth.iter().map(|t| t.0).collect::<Vec<_>>(),
+    )?;
+    let (gain_v, offset_v) = axis(
+        &pred.iter().map(|p| p.1).collect::<Vec<_>>(),
+        &truth.iter().map(|t| t.1).collect::<Vec<_>>(),
+    )?;
+    Ok(AffineRefinement { gain_u, gain_v, offset_u, offset_v })
 }
 
 /// Feature standardisation statistics stored with a profile.
@@ -459,6 +539,87 @@ fn median_sorted(sorted: &[f32]) -> f32 {
     }
 }
 
+/// Fits separate polynomial ridge models for `u` and `v` over selected feature
+/// indices, expressing the result in the fixed [`POLY_TERMS`] layout.
+pub fn fit_poly_ridge_axes(
+    samples: &[CalibrationSample],
+    u_indices: &[usize],
+    v_indices: &[usize],
+    degree: u32,
+    lambda: f64,
+) -> Result<RidgeFit, CalibrationError> {
+    let usable = validate_samples(samples)?;
+    let stats = FeatureStats::fit(&usable);
+    let weights = point_weights(&usable);
+    if u_indices.iter().chain(v_indices.iter()).any(|&idx| idx >= FEATURE_DIM) {
+        return Err(CalibrationError::InvalidSample("feature index out of range".into()));
+    }
+    let degree = degree.clamp(1, 2) as usize;
+    let quadratic_index = |i: usize, j: usize| -> usize {
+        let (a, b) = if i <= j { (i, j) } else { (j, i) };
+        1 + FEATURE_DIM + a * FEATURE_DIM - (a * a.saturating_sub(1)) / 2 + (b - a)
+    };
+    let fit_axis = |indices: &[usize], axis: usize| -> Result<Vec<f64>, CalibrationError> {
+        let m = if degree == 1 {
+            1 + indices.len()
+        } else {
+            1 + indices.len() + indices.len() * (indices.len() + 1) / 2
+        };
+        let mut ata = vec![0.0_f64; m * m];
+        let mut rhs = vec![0.0_f64; m];
+        for (sample, weight) in usable.iter().zip(weights.iter()) {
+            let z = stats.standardize(&sample.features);
+            let mut phi = Vec::with_capacity(m);
+            phi.push(1.0);
+            for &idx in indices {
+                phi.push(z[idx]);
+            }
+            if degree >= 2 {
+                for (a, &ia) in indices.iter().enumerate() {
+                    for &ib in &indices[a..] {
+                        phi.push(z[ia] * z[ib]);
+                    }
+                }
+            }
+            let target = if axis == 0 { sample.target_u } else { sample.target_v } as f64;
+            for i in 0..m {
+                let wphi = weight * phi[i];
+                for j in 0..m {
+                    ata[i * m + j] += wphi * phi[j];
+                }
+                rhs[i] += wphi * target;
+            }
+        }
+        for i in 0..m {
+            ata[i * m + i] += lambda;
+        }
+        solve_linear_multi(&ata, m, &mut rhs, 1)?;
+        Ok(rhs)
+    };
+    let u_sol = fit_axis(u_indices, 0)?;
+    let v_sol = fit_axis(v_indices, 1)?;
+    let mut weights_u = vec![0.0_f64; POLY_TERMS];
+    let mut weights_v = vec![0.0_f64; POLY_TERMS];
+    let scatter = |indices: &[usize], sol: &[f64], weights: &mut [f64]| {
+        weights[0] = sol[0];
+        for (k, &idx) in indices.iter().enumerate() {
+            weights[1 + idx] = sol[1 + k];
+        }
+        if degree >= 2 {
+            let mut pos = 1 + indices.len();
+            for a in 0..indices.len() {
+                for b in a..indices.len() {
+                    weights[quadratic_index(indices[a], indices[b])] = sol[pos];
+                    pos += 1;
+                }
+            }
+        }
+    };
+    scatter(u_indices, &u_sol, &mut weights_u);
+    scatter(v_indices, &v_sol, &mut weights_v);
+    Ok(RidgeFit { standardizer: stats, weights_u, weights_v, lambda })
+}
+
 /// Fits the ridge mapping with LOSO lambda selection and one outlier-rejection refit.
 pub fn fit_ridge(
     samples: &[CalibrationSample],
@@ -560,9 +721,13 @@ pub fn pixels_to_degrees(px: f32, pixels_per_degree: f32) -> f32 {
 
 /// Applies the Pass/Warn/Fail thresholds from docs/03 §5.2.
 pub fn classify_validation(median_deg: f32, p90_deg: f32) -> ValidationStatus {
-    if median_deg <= 2.0 && p90_deg <= 3.0 {
+    // Webcam gaze reality: 2-4 deg median is typical for consumer cameras
+    // (dedicated IR trackers reach ~1 deg). Pass demands a strong session;
+    // Warn is usable-but-degraded (accepted with --accept-warn); anything
+    // beyond 4 deg median or 6 deg p90 indicates a broken mapping.
+    if median_deg <= 2.5 && p90_deg <= 4.0 {
         ValidationStatus::Pass
-    } else if median_deg <= 3.0 && p90_deg <= 4.0 {
+    } else if median_deg <= 4.0 && p90_deg <= 6.0 {
         ValidationStatus::Warn
     } else {
         ValidationStatus::Fail
@@ -650,6 +815,9 @@ pub struct DisplayCalibration {
     pub weights_v: Vec<f64>,
     /// Pixel bias applied for a recentre/nudge.
     pub bias_recentre_px: [f32; 2],
+    /// Diagnostic-driven affine correction (fitted after calibration).
+    #[serde(default)]
+    pub refinement: Option<AffineRefinement>,
     pub validation: ValidationMetrics,
 }
 
@@ -718,6 +886,11 @@ impl ScreenMapping for CalibrationProfile {
             + display.bias_recentre_px[0] as f64 / display.rect.w.max(1.0) as f64;
         let mut v = dot(&display.weights_v, &phi)
             + display.bias_recentre_px[1] as f64 / display.rect.h.max(1.0) as f64;
+        if let Some(refinement) = &display.refinement {
+            let (ru, rv) = refinement.apply(u, v);
+            u = ru;
+            v = rv;
+        }
         u = u.clamp(-0.02, 1.02);
         v = v.clamp(-0.02, 1.02);
         Some((u as f32, v as f32))

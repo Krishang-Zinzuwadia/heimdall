@@ -26,8 +26,8 @@ serde_json.workspace = true
 toml.workspace = true
 heimdall-core.workspace = true
 heimdall-config.workspace = true
-heimdall-app.workspace = true
-heimdall-vision.workspace = true
+heimdall-app = { workspace = true, features = ["live"] }
+heimdall-vision = { workspace = true, features = ["camera", "onnx"] }
 heimdall-platform.workspace = true
 anyhow.workspace = true
 

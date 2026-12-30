@@ -5,42 +5,48 @@ the desktop pointer with a plain RGB webcam. Clicks use a deliberate long
 blink or a short dwell. Press the chord again (or `Esc`) to disarm — the
 camera and all tracking stop immediately.
 
-> **Build status (Phase 4):** the desktop shell and `heimdall sim` run every
-> interaction flow end-to-end with a deterministic scripted vision backend.
-> The platform adapters (Windows hook/SendInput/DPAPI, Linux X11, macOS
-> CGEvent), ONNX Runtime integration (`onnx` feature), and hardware camera
-> capture (`camera` feature) are implemented and compile-checked; live
-> hardware execution requires model artifacts and a host smoke test, tracked
-> in Phase 5.
+> **Build status (v0.2.0):** the live webcam pipeline is shipped. The desktop
+> app and CLI run the real pipeline end-to-end: bundled ONNX models (YuNet
+> face detection + MobileGaze gaze estimation) provisioned and SHA-256
+> verified on startup, real webcam capture, per-user calibration, real OS
+> pointer injection, and a live guided blink setup. The deterministic scripted
+> demo backend remains available for practice without a camera.
 
 ## Requirements
 
-- Windows 10/11, macOS 13+, or Linux X11 (Wayland: external trigger only)
-- Rust 1.92+ (the repo pins `stable` via `rust-toolchain.toml`)
+- Windows 10/11 (reference platform; macOS/Linux adapters compile but are
+  not hardware-verified yet)
+- Rust 1.92+ (the repo pins `stable` via `rust-toolchain.toml`) — only for
+  building from source
 - An ordinary RGB webcam (built-in or USB), 640×480@30 or better
 
 ## Quick start
 
 ```bash
-# 1. Run the deterministic headless simulation (no camera needed)
-cargo run -p heimdall-app -- sim --verbose
+# 1. Verify bundled models + camera
+cargo run -p heimdall-app --features live -- models verify
+cargo run -p heimdall-app --features live -- camera list
+cargo run -p heimdall-app --features live -- camera check --frames 30
 
-# 2. Launch the desktop app
+# 2. Launch the desktop app (live backend)
 cargo run -p heimdall-desktop
 ```
 
-In the desktop app, press **Start demo session**. Watch:
+In the desktop app, press **Start live session**. Watch:
 
 1. **Arming → Calibrating** (first run only): the overlay shows the framing
-   check and 9 training points (centre first, then corners/edges), followed by
-   5 validation points.
-2. **Tracking**: the overlay reticle follows the scripted gaze; dwell fills
-   the green arc; a long blink clicks at the frozen gaze point; a prolonged
-   closure and a wink are ignored; a face-loss window pauses and resumes.
-3. **Esc / Stop** disarms immediately.
+   check and 9 training points (centre first, then corners/edges; 900 ms
+   settle + 2 s collect each), followed by 5 validation points. A **Warn**
+   result pauses so you can accept or reject the profile.
+2. **Tracking**: the reticle follows your gaze; dwell fills the green arc; a
+   long blink clicks at the frozen gaze point; a prolonged closure and a
+   wink are ignored; a face-loss window pauses and resumes.
+3. **Chord / Esc / Stop** disarms immediately and the camera light goes off.
 
-The tray icon offers Arm demo session, Stop session, Recalibrate, Settings,
-and Quit.
+**Run demo** keeps the scripted backend for practice without a camera.
+
+The tray icon offers Arm live session, Run demo session, Stop session,
+Recalibrate (live), Settings, and Quit.
 
 ## On-screen status indicator
 
@@ -85,14 +91,15 @@ and Quit.
 
 ## Calibration
 
-Open **Calibration** to see the stored profile, run a recalibration demo, roll
-back to the previous profile, or delete it.
+Open **Calibration** to see the stored profile, recalibrate live, run a
+recalibration demo, roll back to the previous profile, or delete it.
 
 - Keep your head roughly still and sit as you normally will.
 - 9 points (3×3) are the default; 12/16-point grids are available in config
   for large displays.
-- Points ignore the first 300 ms and collect for 900 ms (minimum 12 valid
-  samples; up to 2 automatic retries per point).
+- Each live point waits **900 ms to settle** (reaction lag is discarded) and
+  collects for **2 s** (minimum 12 valid samples; up to 2 automatic retries
+  per point).
 - 5 validation points produce median/p90 error:
   - **Pass:** ≤ 2.0° median and ≤ 3.0° p90
   - **Warn:** ≤ 3.0° / ≤ 4.0° (requires explicit acceptance; profile marked degraded)
@@ -104,7 +111,9 @@ back to the previous profile, or delete it.
 
 ## Blink setup
 
-The **Blink setup** tab measures:
+The **Blink setup** tab offers **Run live blink setup** (real camera, opens
+for ~30 s and always closes it afterwards) and the scripted demo. The routine
+measures:
 
 1. **Baseline (5 s):** your natural blink durations → median and P99.
 2. **Long-blink trials (3×):** close both eyes firmly ~0.5 s. Your intentional
@@ -128,8 +137,11 @@ recommends **dwell-only** mode.
   wink test.
 - **Safety guards:** arm grace (400 ms), pre-blink spatial stability, 400 ms
   post-click cooldown, re-arm requires movement ≥ 2° or a new fixation,
-  foreground-window changes cancel pending gestures, physical mouse movement
-  preempts gaze control for 1.5 s.
+  foreground-window changes cancel pending gestures. Physical-mouse
+  preemption (`cursor.mouse_preempt_enabled`) is **disabled by default** in the
+  current testing phase (cursor readback on scaled displays drifts and fired
+  spurious overrides); set `mouse_preempt_enabled = true` in the config to
+  re-enable the 1.5 s preemption window.
 - **Face lost:** pauses immediately; auto-disarms after 10 s.
 
 ## Settings
@@ -141,16 +153,21 @@ The **Settings** tab edits and validates the TOML config:
   right-click gesture
 - Cursor: deadband, smoothing (One-Euro / Kalman / none), mouse preemption
 - Vision & overlay: target FPS, model id, overlay on/off, debug recording
+- Camera: device index (refresh list), width, height, FPS — saving restarts
+  the hotkey listener with the new config
 - Changing the activation hotkey while armed disarms the session first.
 
 ## CLI reference (`heimdall`)
 
 ```bash
+heimdall models verify [--dir assets/models]
+heimdall camera list
+heimdall camera check [--camera 0] [--frames 30] [--width 640] [--height 480] [--fps 30] [--dump out.bmp] [--eye-debug]
+heimdall run [--camera 0] [--fps 30] [--arm] [--once] [--no-hotkey] [--duration SECS] [--accept-warn]
 heimdall sim [--fps 30] [--json] [--verbose] [--strict-calibration] [--keep-data]
 heimdall profile list | show | delete-calibration | rollback | delete-intent | delete-all
 heimdall config show | validate | init | path
 heimdall status
-heimdall run            # live runtime wiring (Phase 4/5)
 ```
 
 Global flags: `--config <path>` overrides the config file; `--data-dir <dir>`
@@ -180,10 +197,11 @@ cargo check -p heimdall-vision --features onnx,camera
 
 | Symptom | Fix |
 | --- | --- |
-| "Camera unavailable" | Close other apps using the camera; check OS camera privacy settings |
-| Calibration fails | Improve lighting, remove glare, keep head still, retry |
+| Live notice shows a model/vision error | Open Diagnostics; try `heimdall models verify`; the demo backend still works |
+| "Camera unavailable" | Close other apps using the camera; check OS camera privacy settings; verify the camera index in Settings |
+| Calibration fails | Improve lighting, remove glare, keep head still, retry; a Warn result can be accepted if usable |
 | Tracking feels off | Recentre/recalibrate; keep lighting consistent; avoid slouching |
-| Hotkey does nothing | Check conflicts in Settings; another app may own the chord; tray + CLI always work |
+| Hotkey does nothing | `Fn` is firmware-handled on many keyboards — set `Ctrl+Alt+Space` in Settings; check conflicts; tray + CLI always work |
 | Clicks don't fire | Release activation modifiers; wait for the 400 ms grace; check pending calibration acceptance |
 | Overlay blocks clicks | Diagnostics → overlay click-through must be OK; disable overlay in Settings if not |
 | Wayland | Use a compositor shortcut running `heimdall toggle` |

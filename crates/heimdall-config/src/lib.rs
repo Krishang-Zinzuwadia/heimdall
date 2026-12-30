@@ -165,6 +165,13 @@ pub struct CursorConfig {
     pub one_euro_beta: f32,
     pub one_euro_d_cutoff_hz: f32,
     pub deadband_deg: f32,
+    /// Whether physical-mouse preemption is active at all. Disabled by
+    /// default during the live-testing phase: cursor readback on scaled
+    /// displays (DPI 125–150%) drifts far past `mouse_preempt_px` between
+    /// injected logical targets and physical cursor positions, which made
+    /// "mouse override" fire without any mouse movement. Re-enable once the
+    /// readback path is calibrated against physical pixels.
+    pub mouse_preempt_enabled: bool,
     pub mouse_preempt_px: f32,
     pub mouse_preempt_cooldown_ms: u32,
     pub mouse_override: MouseOverridePolicy,
@@ -178,6 +185,7 @@ impl Default for CursorConfig {
             one_euro_beta: 0.01,
             one_euro_d_cutoff_hz: 1.0,
             deadband_deg: 0.4,
+            mouse_preempt_enabled: false,
             mouse_preempt_px: 15.0,
             mouse_preempt_cooldown_ms: 1500,
             mouse_override: MouseOverridePolicy::Suspend,
@@ -275,6 +283,41 @@ impl IntentSettings {
     }
 }
 
+/// Calibration collection settings: training grid density and per-point
+/// sample windows. Higher density (e.g. the default 5x5) yields a better
+/// conditioned mapping fit at the cost of a longer calibration session.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CalibrationSettings {
+    /// Training grid columns.
+    pub grid_cols: u32,
+    /// Training grid rows.
+    pub grid_rows: u32,
+    /// Normalised screen margin for the outermost targets (0.0-0.4).
+    pub grid_margin: f32,
+    /// Per-point gaze settling window in ms before samples are collected.
+    pub settle_ms: u64,
+    /// Per-point sample collection window in ms.
+    pub collect_ms: u64,
+}
+
+impl Default for CalibrationSettings {
+    fn default() -> Self {
+        Self { grid_cols: 5, grid_rows: 5, grid_margin: 0.08, settle_ms: 900, collect_ms: 2000 }
+    }
+}
+
+impl CalibrationSettings {
+    /// Resolves the training grid for the calibration flow.
+    pub fn grid(&self) -> heimdall_core::calibration::GridSpec {
+        heimdall_core::calibration::GridSpec {
+            cols: self.grid_cols,
+            rows: self.grid_rows,
+            margin: self.grid_margin,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct VisionConfig {
@@ -287,6 +330,21 @@ pub struct VisionConfig {
 impl Default for VisionConfig {
     fn default() -> Self {
         Self { model: "auto".into(), fps: 30, face_detect_interval: 1, min_face_ratio: 0.12 }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CameraConfig {
+    pub index: u32,
+    pub width: u32,
+    pub height: u32,
+    pub fps: u32,
+}
+
+impl Default for CameraConfig {
+    fn default() -> Self {
+        Self { index: 0, width: 640, height: 480, fps: 30 }
     }
 }
 
@@ -341,8 +399,10 @@ pub struct Config {
     pub cursor: CursorConfig,
     pub intent: IntentSettings,
     pub vision: VisionConfig,
+    pub camera: CameraConfig,
     pub overlay: OverlayConfig,
     pub privacy: PrivacyConfig,
+    pub calibration: CalibrationSettings,
 }
 
 impl Default for Config {
@@ -354,8 +414,10 @@ impl Default for Config {
             cursor: CursorConfig::default(),
             intent: IntentSettings::default(),
             vision: VisionConfig::default(),
+            camera: CameraConfig::default(),
             overlay: OverlayConfig::default(),
             privacy: PrivacyConfig::default(),
+            calibration: CalibrationSettings::default(),
         }
     }
 }
@@ -481,6 +543,33 @@ impl Config {
                 || (10_000..=3_600_000).contains(&self.activation.auto_disarm_idle_ms),
             "activation.auto_disarm_idle_ms",
             "must be 0 (off) or within 10000..=3600000",
+        );
+
+        // Calibration
+        check_range(
+            (1..=9).contains(&self.calibration.grid_cols),
+            "calibration.grid_cols",
+            "must be within 1..=9",
+        );
+        check_range(
+            (1..=9).contains(&self.calibration.grid_rows),
+            "calibration.grid_rows",
+            "must be within 1..=9",
+        );
+        check_range(
+            (0.0..=0.4).contains(&self.calibration.grid_margin),
+            "calibration.grid_margin",
+            "must be within 0.0..=0.4",
+        );
+        check_range(
+            (100..=5000).contains(&self.calibration.settle_ms),
+            "calibration.settle_ms",
+            "must be within 100..=5000",
+        );
+        check_range(
+            (250..=8000).contains(&self.calibration.collect_ms),
+            "calibration.collect_ms",
+            "must be within 250..=8000",
         );
 
         // Cursor
@@ -642,6 +731,19 @@ impl Config {
             "must be within 0.02..=0.9",
         );
 
+        // Camera
+        check_range(
+            (160..=1920).contains(&self.camera.width),
+            "camera.width",
+            "must be within 160..=1920",
+        );
+        check_range(
+            (120..=1080).contains(&self.camera.height),
+            "camera.height",
+            "must be within 120..=1080",
+        );
+        check_range((5..=60).contains(&self.camera.fps), "camera.fps", "must be within 5..=60");
+
         drop(check_range);
         if issues.is_empty() {
             Ok(())
@@ -755,5 +857,54 @@ impl Paths {
 impl Default for Paths {
     fn default() -> Self {
         Self::resolve()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn calibration_settings_default_to_dense_grid() {
+        let settings = CalibrationSettings::default();
+        assert_eq!(settings.grid_cols, 5);
+        assert_eq!(settings.grid_rows, 5);
+        assert!((settings.grid_margin - 0.08).abs() < 1e-6);
+        assert_eq!(settings.settle_ms, 900);
+        assert_eq!(settings.collect_ms, 2000);
+        let grid = settings.grid();
+        assert_eq!(grid.cols, 5);
+        assert_eq!(grid.rows, 5);
+    }
+
+    #[test]
+    fn default_config_validates_and_carries_calibration_section() {
+        let config = Config::default();
+        assert!(config.validate().is_ok());
+        assert_eq!(config.calibration, CalibrationSettings::default());
+    }
+
+    #[test]
+    fn calibration_settings_validation_rejects_out_of_range() {
+        let mut config = Config::default();
+        config.calibration.grid_cols = 12;
+        let issues = config.validate().unwrap_err();
+        assert!(issues.iter().any(|i| i.field == "calibration.grid_cols"));
+        config.calibration.grid_cols = 5;
+        config.calibration.collect_ms = 10;
+        let issues = config.validate().unwrap_err();
+        assert!(issues.iter().any(|i| i.field == "calibration.collect_ms"));
+    }
+
+    #[test]
+    fn config_without_calibration_section_uses_defaults() {
+        let text = r#"
+schema_version = 1
+[hotkey]
+chord = "Ctrl+F3"
+"#;
+        let config: Config = toml::from_str(text).expect("deserializes");
+        assert_eq!(config.calibration.grid_cols, 5);
+        assert_eq!(config.calibration.grid_rows, 5);
     }
 }

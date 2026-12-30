@@ -128,10 +128,61 @@ fn training_and_validation_grids() {
     assert!(centre_dist < 0.2, "first point {first:?} not near centre");
 
     let validation = validation_grid();
-    assert_eq!(validation.len(), 5);
+    assert_eq!(validation.len(), 9);
     for (u, v) in &validation {
         assert!(*u > 0.0 && *u < 1.0 && *v > 0.0 && *v < 1.0);
     }
+}
+
+#[test]
+fn five_by_five_grid_covers_screen_with_unique_points() {
+    let grid = training_grid(GridSpec { cols: 5, rows: 5, margin: 0.08 });
+    assert_eq!(grid.len(), 25);
+    assert_eq!(grid[0], (0.5, 0.5), "centre point first");
+    for corner in [(0.08, 0.08), (0.92, 0.08), (0.08, 0.92), (0.92, 0.92)] {
+        assert!(
+            grid.iter().any(|p| (p.0 - corner.0).abs() < 1e-4 && (p.1 - corner.1).abs() < 1e-4),
+            "missing corner {corner:?}"
+        );
+    }
+    let mut unique = grid.clone();
+    unique.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    unique.dedup();
+    assert_eq!(unique.len(), 25);
+    for (u, v) in &grid {
+        assert!(*u >= 0.08 - 1e-4 && *u <= 0.92 + 1e-4);
+        assert!(*v >= 0.08 - 1e-4 && *v <= 0.92 + 1e-4);
+    }
+}
+
+#[test]
+fn capture_hint_marks_collect_windows() {
+    let mut flow = CalibrationFlow::new(params());
+    let mut ts = 0u64;
+    let mut events = Vec::new();
+    drive_to_training(&mut flow, &mut ts, &mut events);
+    // Before the first point starts there is no collect window.
+    assert!(flow.capture_hint(ts).is_none());
+
+    // Feed frames until the first point starts, then cross the settle window.
+    let mut point_start = None;
+    while point_start.is_none() && ts < 40_000 {
+        for event in flow.update(&gaze_output(ts, 0.5, 0.5)) {
+            if let CalibrationEvent::PointStarted { ts_ms, .. } = event {
+                if point_start.is_none() {
+                    point_start = Some(ts_ms);
+                }
+            }
+        }
+        ts += 33;
+    }
+    let start = point_start.expect("training point never started");
+    // settle_ms default is 300 in CalibrationParams::new; params() keeps it.
+    assert!(flow.capture_hint(start + 100).is_none(), "before settle window");
+    let hint = flow.capture_hint(start + 400).expect("inside collect window");
+    assert_eq!(hint, (CalibrationPhase::Training, 0));
+    // After the window ends the hint clears.
+    assert!(flow.capture_hint(start + 2_000).is_none(), "after collect window");
 }
 
 #[test]
@@ -161,7 +212,10 @@ fn full_calibration_flow_produces_valid_profile() {
     assert_eq!(outcome.validation.status, ValidationStatus::Pass);
     assert!(outcome.validation.median_deg < 0.5, "median {}", outcome.validation.median_deg);
     assert!(outcome.validation.p90_deg < 0.5, "p90 {}", outcome.validation.p90_deg);
-    assert_eq!(outcome.validation.sample_count, 5);
+    // Frame-wise validation: the metric counts per-frame errors, so a
+    // validation dot contributes all of its settled frames.
+    // 9 validation dots feed the robust gate, which drops the worst 2.
+    assert_eq!(outcome.validation.sample_count, 7);
 
     let profile = &outcome.profile;
     assert_eq!(profile.layout_fingerprint, "sha256:test");
@@ -210,10 +264,10 @@ fn full_calibration_flow_produces_valid_profile() {
     let validating: Vec<_> =
         started.iter().filter(|(phase, ..)| *phase == CalibrationPhase::Validating).collect();
     assert_eq!(training.len(), 9);
-    assert_eq!(validating.len(), 5);
+    assert_eq!(validating.len(), 9);
     assert_eq!((training[0].1, training[0].2), (0, 9));
     assert_eq!((training[0].3, training[0].4), (0.5, 0.5));
-    assert_eq!((validating[0].1, validating[0].2), (0, 5));
+    assert_eq!((validating[0].1, validating[0].2), (0, 9));
     assert_eq!((validating[0].3, validating[0].4), validation_grid()[0]);
 
     let completed_training = events
@@ -275,14 +329,14 @@ fn point_timing_ignores_settle_period_and_retries_on_sparse_samples() {
 }
 
 #[test]
-fn persistent_sample_starvation_fails_after_max_retries() {
+fn persistent_sample_starvation_skips_points_then_fails_at_budget() {
     let mut flow = CalibrationFlow::new(params());
     let mut events = Vec::new();
     let mut ts = 0u64;
     drive_to_training(&mut flow, &mut ts, &mut events);
 
     let mut guard = 0u32;
-    while !flow.is_finished() && guard < 4_000 {
+    while !flow.is_finished() && guard < 12_000 {
         events.extend(flow.update(&no_face(ts)));
         ts += 33;
         guard += 1;
@@ -292,10 +346,47 @@ fn persistent_sample_starvation_fails_after_max_retries() {
     assert_eq!(flow.phase(), CalibrationPhase::Failed);
     let failure = flow.failure().unwrap_or("");
     assert!(failure.contains("not enough valid samples"), "failure: {failure}");
+    // 3x3 grid => skip budget max(9/5, 2) = 2: two points are skipped
+    // before the third starved point aborts the session.
+    let skipped =
+        events.iter().filter(|e| matches!(e, CalibrationEvent::PointSkipped { .. })).count();
+    assert_eq!(skipped, 2, "expected 2 skipped points before abort: {events:?}");
     let retries =
         events.iter().filter(|e| matches!(e, CalibrationEvent::PointRetry { .. })).count();
-    assert_eq!(retries, 2, "default max_retries is 2");
+    assert_eq!(retries, 6, "3 starved points x 2 retries each");
     assert!(events.iter().any(|e| matches!(e, CalibrationEvent::Failed { .. })));
+}
+
+#[test]
+fn starved_point_is_skipped_and_calibration_completes() {
+    let mut flow = CalibrationFlow::new(params());
+    let mut events = Vec::new();
+    let mut ts = 0u64;
+    drive_to_training(&mut flow, &mut ts, &mut events);
+
+    // Starve frames (no face) until the first training point is skipped,
+    // then look at every subsequent target so the session completes.
+    let mut starved = false;
+    let mut guard = 0u32;
+    while !flow.is_finished() && guard < 60_000 {
+        if !starved {
+            events.extend(flow.update(&no_face(ts)));
+            if events.iter().any(|e| matches!(e, CalibrationEvent::PointSkipped { index: 0, .. })) {
+                starved = true;
+            }
+        } else {
+            let (u, v) = flow.current_target().unwrap_or((0.5, 0.5));
+            events.extend(flow.update(&gaze_output(ts, u, v)));
+        }
+        ts += 33;
+        guard += 1;
+    }
+    assert!(flow.is_finished(), "flow should finish");
+    assert!(flow.outcome_cloned().is_some(), "calibration must complete despite one starved point");
+    assert!(
+        events.iter().any(|e| matches!(e, CalibrationEvent::PointSkipped { index: 0, .. })),
+        "first point should be skipped: {events:?}"
+    );
 }
 
 #[test]

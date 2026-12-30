@@ -5,6 +5,7 @@
 use crate::blink_setup::{BlinkSetup, BlinkSetupEvent, BlinkSetupParams};
 use crate::calibration_flow::{
     CalibrationEvent, CalibrationFlow, CalibrationOutcome, CalibrationParams, CalibrationPhase,
+    DEFAULT_COLLECT_MS, DEFAULT_SETTLE_MS,
 };
 use crate::performance::{
     DegradationLevel, PerformanceMonitor, PerformanceMonitorConfig, PerformanceSnapshot,
@@ -34,6 +35,186 @@ use serde::{Deserialize, Serialize};
 use std::time::Instant;
 use thiserror::Error;
 
+/// Tracking-mode per-frame diagnostic dump, enabled with
+/// `HEIMDALL_TRACKING_DUMP=<base>` (CLI or desktop). Writes
+/// `<base>.tracking.csv` with the raw calibration-mapping prediction
+/// (normalised u/v + screen px), the smoothed tracker target, and the last
+/// injected pointer position, so live tracking accuracy can be analysed
+/// against known look targets.
+#[allow(clippy::too_many_arguments)]
+fn dump_tracking_frame(
+    out: &heimdall_vision::VisionOutput,
+    calibration: &Option<CalibrationProfile>,
+    active_display: &heimdall_platform::DisplayInfo,
+    predicted: Option<heimdall_core::tracker::Point>,
+    target: Option<&heimdall_core::tracker::PointerTarget>,
+    last_injected: Option<(f32, f32)>,
+    eyes: Option<(heimdall_vision::EyeDiagnostics, heimdall_vision::EyeDiagnostics)>,
+) {
+    use std::io::Write;
+    let Ok(base) = std::env::var("HEIMDALL_TRACKING_DUMP") else {
+        return;
+    };
+    let path = format!("{base}.tracking.csv");
+    let exists = std::path::Path::new(&path).exists();
+    let display_id = active_display.id.to_string();
+    let uv = out.sample.as_ref().and_then(|sample| {
+        calibration.as_ref().and_then(|profile| profile.predict_uv(&display_id, &sample.features))
+    });
+    let mut line = String::new();
+    if !exists {
+        line.push_str(
+            "ts_ms,epoch,face,quality_ok,eyes_closed,drop,confidence,u_pred,v_pred,pred_x,pred_y,target_x,target_y,target_fixation,inj_x,inj_y",
+        );
+        for i in 0..heimdall_core::calibration::FEATURE_DIM {
+            line.push_str(&format!(",f{i}"));
+        }
+        line.push_str(
+            ",ccon_l,ccon_r,open_l,open_r,base_l,base_r,roi_luma_l,roi_luma_r,blink_l,blink_r\n",
+        );
+    }
+    let (px, py) = predicted.map(|p| (p.x, p.y)).unwrap_or((f32::NAN, f32::NAN));
+    let (tu, tv) = uv.unwrap_or((f32::NAN, f32::NAN));
+    let (tx, ty, fix) =
+        target.map(|t| (t.x, t.y, t.fixation)).unwrap_or((f32::NAN, f32::NAN, false));
+    let (ix, iy) = last_injected.unwrap_or((f32::NAN, f32::NAN));
+    line.push_str(&format!(
+        "{},{},{},{},{},{},{:.4},{:.4},{:.4},{:.1},{:.1},{:.1},{:.1},{},{:.1},{:.1}",
+        out.ts_ms,
+        out.epoch.0,
+        out.face_present,
+        out.quality.is_ok(),
+        out.quality.eyes_closed,
+        out.drop_reason.map(|r| r.as_str()).unwrap_or("none"),
+        out.confidence,
+        tu,
+        tv,
+        px,
+        py,
+        tx,
+        ty,
+        fix,
+        ix,
+        iy,
+    ));
+    if let Some(sample) = &out.sample {
+        for value in sample.features.as_slice() {
+            line.push_str(&format!(",{value:.6}"));
+        }
+    } else {
+        for _ in 0..heimdall_core::calibration::FEATURE_DIM {
+            line.push_str(",-");
+        }
+    }
+    if let Some((le, re)) = eyes {
+        line.push_str(&format!(
+            ",{:.4},{:.4},{:.4},{:.4},{:.4},{:.4},{:.1},{:.1}",
+            le.center_contrast,
+            re.center_contrast,
+            le.openness,
+            re.openness,
+            le.baseline,
+            re.baseline,
+            le.mean_luma,
+            re.mean_luma,
+        ));
+    } else {
+        line.push_str(",-,-,-,-,-,-,-,-");
+    }
+    match (out.blink.left, out.blink.right) {
+        (Some(l), Some(r)) => line.push_str(&format!(",{l:.3},{r:.3}")),
+        (Some(l), None) => line.push_str(&format!(",{l:.3},-")),
+        (None, Some(r)) => line.push_str(&format!(",-,{r:.3}")),
+        (None, None) => line.push_str(",-,-"),
+    }
+    line.push('\n');
+    if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
+        let _ = file.write_all(line.as_bytes());
+    }
+}
+
+fn dump_calibration_frame(
+    base: &str,
+    phase: CalibrationPhase,
+    flow: &CalibrationFlow,
+    out: &VisionOutput,
+    eyes: Option<(heimdall_vision::EyeDiagnostics, heimdall_vision::EyeDiagnostics)>,
+) {
+    use std::io::Write;
+    let path = format!("{base}.frames.csv");
+    let exists = std::path::Path::new(&path).exists();
+    let (u, v) = flow.current_target().unwrap_or((0.0, 0.0));
+    let (le, re) = eyes.unwrap_or((
+        heimdall_vision::EyeDiagnostics::default(),
+        heimdall_vision::EyeDiagnostics::default(),
+    ));
+    let mut line = String::new();
+    if !exists {
+        line.push_str(
+            "ts_ms,phase,u,v,face,quality_ok,eyes_closed,drop,low_light,overexposed,blurry,face_clipped,extreme_pose,multiple_faces,face_too_small,face_too_large,confidence,sample_conf,blink_l,blink_r,ccon_l,ccon_r,open_l,open_r,base_l,base_r,raw_l,raw_r",
+        );
+        for i in 0..heimdall_core::calibration::FEATURE_DIM {
+            line.push_str(&format!(",f{i}"));
+        }
+        line.push('\n');
+    }
+    line.push_str(&format!(
+        "{},{:?},{:.4},{:.4},{},{},{},{},{},{},{},{},{},{},{},{},{:.3},",
+        out.ts_ms,
+        phase,
+        u,
+        v,
+        out.face_present,
+        out.quality.is_ok(),
+        out.quality.eyes_closed,
+        out.drop_reason.map(|r| r.as_str()).unwrap_or("none"),
+        out.quality.low_light,
+        out.quality.overexposed,
+        out.quality.blurry,
+        out.quality.face_clipped,
+        out.quality.extreme_pose,
+        out.quality.multiple_faces,
+        out.quality.face_too_small,
+        out.quality.face_too_large,
+        out.confidence,
+    ));
+    let blink_l = match out.blink.left {
+        Some(v) => format!("{:.3}", v),
+        None => "-".to_string(),
+    };
+    let blink_r = match out.blink.right {
+        Some(v) => format!("{:.3}", v),
+        None => "-".to_string(),
+    };
+    let diag = format!(
+        "{:.4},{:.4},{:.4},{:.4},{:.4},{:.4},{:.4},{:.4}",
+        le.center_contrast,
+        re.center_contrast,
+        le.openness,
+        re.openness,
+        le.baseline,
+        re.baseline,
+        le.raw_closure,
+        re.raw_closure
+    );
+    if let Some(sample) = &out.sample {
+        line.push_str(&format!("{:.3},{},{},{}", sample.confidence, blink_l, blink_r, diag));
+        for value in sample.features.as_slice() {
+            line.push_str(&format!(",{:.6}", value));
+        }
+    } else {
+        line.truncate(line.len().saturating_sub(1));
+        line.push_str(&format!(",0,{},{},{}", blink_l, blink_r, diag));
+        for _ in 0..heimdall_core::calibration::FEATURE_DIM {
+            line.push(',');
+        }
+    }
+    line.push('\n');
+    if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
+        let _ = file.write_all(line.as_bytes());
+    }
+}
+
 #[derive(Debug, Error)]
 pub enum ControllerError {
     #[error("profile store error: {0}")]
@@ -54,6 +235,12 @@ pub struct ControllerOptions {
     pub pixels_per_degree: f32,
     /// When false, a `Warn` calibration waits for explicit acceptance.
     pub accept_degraded_calibration: bool,
+    /// Per-point collection window in milliseconds.
+    pub calibration_collect_ms: u64,
+    /// Per-point settle delay before sampling in milliseconds.
+    pub calibration_settle_ms: u64,
+    /// Training grid density for live calibration sessions.
+    pub calibration_grid: heimdall_core::calibration::GridSpec,
 }
 
 impl ControllerOptions {
@@ -67,6 +254,9 @@ impl ControllerOptions {
             camera_id: "default".into(),
             pixels_per_degree: heimdall_config::REFERENCE_PIXELS_PER_DEGREE,
             accept_degraded_calibration: false,
+            calibration_collect_ms: DEFAULT_COLLECT_MS,
+            calibration_settle_ms: DEFAULT_SETTLE_MS,
+            calibration_grid: heimdall_core::calibration::GridSpec::default(),
         }
     }
 }
@@ -127,6 +317,10 @@ pub struct Controller {
     physical_chord_mask: ModifierMask,
     foreground_changed: bool,
     last_pointer_sent: Option<(f32, f32)>,
+    /// Directory to save calibration camera frames (HEIMDALL_CALIBRATION_FRAMES).
+    calibration_frames_dir: Option<std::path::PathBuf>,
+    /// (point index, frames captured) for the current calibration capture point.
+    calibration_capture: (usize, u32),
     last_quality_hint_ms: Option<u64>,
     clicks_injected: u32,
     frames_processed: u64,
@@ -198,6 +392,8 @@ impl Controller {
             physical_chord_mask: ModifierMask::empty(),
             foreground_changed: false,
             last_pointer_sent: None,
+            calibration_frames_dir: None,
+            calibration_capture: (usize::MAX, 0),
             last_quality_hint_ms: None,
             clicks_injected: 0,
             frames_processed: 0,
@@ -260,6 +456,60 @@ impl Controller {
         self.intent_profile.as_ref()
     }
 
+    /// Current cursor trim (recentre bias) for the active display, in logical
+    /// pixels `[x, y]`, or `None` when the display is not calibrated.
+    pub fn cursor_bias(&self) -> Option<[f32; 2]> {
+        let profile = self.calibration.as_ref()?;
+        let display_id = self.active_display.id.to_string();
+        profile
+            .mapping
+            .displays
+            .iter()
+            .find(|d| d.display_id == display_id)
+            .map(|d| d.bias_recentre_px)
+    }
+
+    /// Live cursor trim: nudges the active display's recentre bias by
+    /// `(dx_px, dy_px)` logical pixels, applies immediately to gaze
+    /// prediction, and persists the profile so the trim survives restarts.
+    /// Positive `dx` moves the gaze target right, positive `dy` moves it down.
+    pub fn nudge_cursor(&mut self, dx_px: f32, dy_px: f32) -> Result<[f32; 2], String> {
+        self.adjust_cursor_bias(|bias| {
+            bias[0] = (bias[0] + dx_px).clamp(-600.0, 600.0);
+            bias[1] = (bias[1] + dy_px).clamp(-600.0, 600.0);
+        })
+    }
+
+    /// Clears the cursor trim for the active display (and persists).
+    pub fn reset_cursor_bias(&mut self) -> Result<[f32; 2], String> {
+        self.adjust_cursor_bias(|bias| *bias = [0.0, 0.0])
+    }
+
+    fn adjust_cursor_bias(
+        &mut self,
+        apply: impl FnOnce(&mut [f32; 2]),
+    ) -> Result<[f32; 2], String> {
+        let display_id = self.active_display.id.to_string();
+        let (updated, profile) = {
+            let profile = self
+                .calibration
+                .as_mut()
+                .ok_or_else(|| "no stored calibration to trim".to_string())?;
+            let display = profile
+                .mapping
+                .displays
+                .iter_mut()
+                .find(|d| d.display_id == display_id)
+                .ok_or_else(|| "the active display has no calibration".to_string())?;
+            apply(&mut display.bias_recentre_px);
+            (display.bias_recentre_px, profile.clone())
+        };
+        self.store
+            .save_calibration(&profile)
+            .map_err(|e| format!("saving cursor trim failed: {e}"))?;
+        Ok(updated)
+    }
+
     pub fn active_display(&self) -> &DisplayInfo {
         &self.active_display
     }
@@ -290,6 +540,25 @@ impl Controller {
 
     pub fn vision_name(&self) -> String {
         self.vision.name()
+    }
+
+    /// Fetches the next captured camera frame from the active frame source,
+    /// re-stamping it with the controller's current session epoch (arming and
+    /// calibration transitions bump the epoch after the camera was opened).
+    pub fn next_camera_frame(&mut self) -> Result<Option<Frame>, heimdall_vision::VisionError> {
+        let epoch = self.fsm.epoch();
+        Ok(self.camera.next_frame()?.map(|mut frame| {
+            frame.epoch = epoch;
+            frame
+        }))
+    }
+
+    pub fn camera_description(&self) -> String {
+        self.camera.description()
+    }
+
+    pub fn camera_is_open(&self) -> bool {
+        self.camera.is_open()
     }
 
     pub fn physical_chord_mask(&self) -> ModifierMask {
@@ -521,6 +790,7 @@ impl Controller {
             }
         }
 
+        self.vision.set_calibration_mode(self.fsm.state() == SessionState::Calibrating);
         let out = match self.vision.process(&frame) {
             Ok(out) => out,
             Err(err) => {
@@ -534,6 +804,9 @@ impl Controller {
         };
         if out.epoch != self.fsm.epoch() {
             return events;
+        }
+        if current_state == SessionState::Calibrating {
+            self.capture_calibration_frame(&frame, &out);
         }
 
         match self.fsm.state() {
@@ -604,6 +877,16 @@ impl Controller {
             quality_ok: out.quality.is_ok(),
         };
         let target = self.tracker.update(&tracker_sample);
+
+        dump_tracking_frame(
+            &out,
+            &self.calibration,
+            &self.active_display,
+            predicted,
+            target.as_ref(),
+            self.last_pointer_sent,
+            self.vision.eye_diagnostics(),
+        );
 
         if let Some(target) = &target {
             if target.epoch == epoch {
@@ -942,9 +1225,40 @@ impl Controller {
         }
     }
 
+    /// Saves a camera frame during a calibration collect window when
+    /// `HEIMDALL_CALIBRATION_FRAMES` is set (up to 8 frames per point,
+    /// every 3rd frame), tagged with the point they calibrate.
+    fn capture_calibration_frame(&mut self, frame: &heimdall_vision::Frame, out: &VisionOutput) {
+        let Some(dir) = self.calibration_frames_dir.clone() else {
+            return;
+        };
+        let Some((phase, point)) =
+            self.calibration_flow.as_ref().and_then(|flow| flow.capture_hint(out.ts_ms))
+        else {
+            self.calibration_capture = (usize::MAX, 0);
+            return;
+        };
+        if self.calibration_capture.0 != point {
+            self.calibration_capture = (point, 0);
+        }
+        if self.calibration_capture.1 >= 8 || out.frame_index % 3 != 0 {
+            return;
+        }
+        self.calibration_capture.1 += 1;
+        let prefix = match phase {
+            CalibrationPhase::Training => "point",
+            CalibrationPhase::Validating => "val",
+            _ => "other",
+        };
+        let name = format!("{prefix}-{point:02}-f{frame_index}.bmp", frame_index = out.frame_index);
+        let bmp =
+            crate::bmp::encode_bmp_rgb(&frame.rgb, frame.width as usize, frame.height as usize);
+        let _ = std::fs::write(dir.join(name), bmp);
+    }
+
     fn start_calibration_flow(&mut self) {
         let display = self.active_display.clone();
-        let params = CalibrationParams::new(
+        let mut params = CalibrationParams::new(
             display.id.to_string(),
             display.rect,
             display.scale,
@@ -959,7 +1273,18 @@ impl Controller {
             },
             self.profile_fingerprint.clone(),
         );
+        params.collect_ms = self.options.calibration_collect_ms;
+        params.settle_ms = self.options.calibration_settle_ms;
+        params.grid = self.options.calibration_grid;
         self.pending_calibration = None;
+        self.calibration_frames_dir = std::env::var("HEIMDALL_CALIBRATION_FRAMES")
+            .ok()
+            .map(std::path::PathBuf::from)
+            .filter(|dir| {
+                let _ = std::fs::create_dir_all(dir);
+                dir.is_dir()
+            });
+        self.calibration_capture = (usize::MAX, 0);
         self.calibration_flow = Some(CalibrationFlow::new(params));
     }
 
@@ -972,6 +1297,13 @@ impl Controller {
         let Some(mut flow) = self.calibration_flow.take() else {
             return;
         };
+        if let Ok(base) = std::env::var("HEIMDALL_CALIBRATION_DUMP") {
+            let phase = flow.phase();
+            if matches!(phase, CalibrationPhase::Training | CalibrationPhase::Validating) {
+                let eyes = self.vision.eye_diagnostics();
+                dump_calibration_frame(&base, phase, &flow, out, eyes);
+            }
+        }
         let flow_events = flow.update(out);
         for event in flow_events {
             events.push(ControllerEvent::Calibration(event));
