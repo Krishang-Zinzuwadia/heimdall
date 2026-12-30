@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 
 pub const DEFAULT_SETTLE_MS: u64 = 300;
 pub const DEFAULT_COLLECT_MS: u64 = 900;
-pub const DEFAULT_MIN_VALID_SAMPLES: usize = 12;
+pub const DEFAULT_MIN_VALID_SAMPLES: usize = 8;
 pub const DEFAULT_MAX_RETRIES: u8 = 2;
 pub const DEFAULT_FRAMING_STABLE_MS: u64 = 1000;
 pub const DEFAULT_VALIDATION_RETRIES: u8 = 1;
@@ -90,6 +90,7 @@ pub enum CalibrationEvent {
     FramingProgress { stable_ms: u64, required_ms: u64, ts_ms: u64, hint: Option<String> },
     PointStarted { phase: CalibrationPhase, index: usize, total: usize, u: f32, v: f32, ts_ms: u64 },
     PointRetry { phase: CalibrationPhase, index: usize, attempt: u8, collected: usize, ts_ms: u64 },
+    PointSkipped { phase: CalibrationPhase, index: usize, collected: usize, ts_ms: u64 },
     PointCompleted { phase: CalibrationPhase, index: usize, collected: usize, ts_ms: u64 },
     FitCompleted { lambda: f64, ts_ms: u64 },
     Completed { status: ValidationStatus, median_deg: f32, p90_deg: f32, ts_ms: u64 },
@@ -322,6 +323,8 @@ pub struct CalibrationFlow {
     outcome: Option<CalibrationOutcome>,
     failure: Option<String>,
     fit: Option<RidgeFit>,
+    /// Training points skipped for insufficient samples this session.
+    skipped_points: u8,
 }
 
 impl CalibrationFlow {
@@ -333,6 +336,7 @@ impl CalibrationFlow {
             outcome: None,
             failure: None,
             fit: None,
+            skipped_points: 0,
         }
     }
 
@@ -463,6 +467,50 @@ impl CalibrationFlow {
         });
         self.outcome = Some(CalibrationOutcome { profile, fit, validation });
         Stage::Done
+    }
+
+    /// Skip budget for a training pass: at least 2 points, otherwise 20% of
+    /// the grid. A denser grid tolerates losing a few starved points.
+    fn skip_budget(total_points: usize) -> usize {
+        (total_points / 5).max(2)
+    }
+
+    /// Transition after the last training point: fit the ridge mapping and
+    /// enter the validation phase. Returns the next stage.
+    fn enter_fitting(
+        &mut self,
+        all: Vec<CalibrationSample>,
+        ts: u64,
+        events: &mut Vec<CalibrationEvent>,
+    ) -> Stage {
+        self.phase = CalibrationPhase::Fitting;
+        events.push(CalibrationEvent::PhaseChanged { phase: CalibrationPhase::Fitting, ts_ms: ts });
+        let training_points = live_point_samples(&all);
+        match fit_live_calibration(&training_points, 2, 0.01) {
+            Ok(fit) => {
+                events.push(CalibrationEvent::FitCompleted { lambda: fit.lambda, ts_ms: ts });
+                self.fit = Some(fit.clone());
+                self.phase = CalibrationPhase::Validating;
+                events.push(CalibrationEvent::PhaseChanged {
+                    phase: CalibrationPhase::Validating,
+                    ts_ms: ts,
+                });
+                let vpoints = validation_grid().into_iter().map(|(u, v)| Target { u, v }).collect();
+                Stage::Validating {
+                    fit,
+                    points: vpoints,
+                    next: 0,
+                    retries: 0,
+                    point_start_ms: None,
+                    current_preds: Vec::new(),
+                    current_features: Vec::new(),
+                    errors_px: Vec::new(),
+                    training: training_points,
+                    validation_samples: Vec::new(),
+                }
+            }
+            Err(err) => self.fail(format!("calibration fit failed: {err}"), ts, events),
+        }
     }
 
     /// Returns `(phase, point_index)` while the flow is inside a target's
@@ -608,7 +656,12 @@ impl CalibrationFlow {
                     }
                 }
                 if elapsed >= window_end {
-                    if current_valid >= params.min_valid_samples {
+                    // After the final retry, accept a thin (>=4 samples) point
+                    // instead of losing it: the MAD outlier rejection in the
+                    // fit handles noisy windows.
+                    let accept = current_valid >= params.min_valid_samples
+                        || (retries >= params.max_retries && current_valid >= 4);
+                    if accept {
                         let collected = current_valid;
                         if let Ok(path) = std::env::var("HEIMDALL_CALIBRATION_DUMP") {
                             dump_calibration_samples(&path, &current);
@@ -625,47 +678,7 @@ impl CalibrationFlow {
                         point_start_ms = None;
                         current_valid = 0;
                         if next >= points.len() {
-                            self.phase = CalibrationPhase::Fitting;
-                            events.push(CalibrationEvent::PhaseChanged {
-                                phase: CalibrationPhase::Fitting,
-                                ts_ms: ts,
-                            });
-                            let training_points = live_point_samples(&all);
-                            match fit_live_calibration(&training_points, 2, 0.01) {
-                                Ok(fit) => {
-                                    events.push(CalibrationEvent::FitCompleted {
-                                        lambda: fit.lambda,
-                                        ts_ms: ts,
-                                    });
-                                    self.fit = Some(fit.clone());
-                                    self.phase = CalibrationPhase::Validating;
-                                    events.push(CalibrationEvent::PhaseChanged {
-                                        phase: CalibrationPhase::Validating,
-                                        ts_ms: ts,
-                                    });
-                                    let vpoints = validation_grid()
-                                        .into_iter()
-                                        .map(|(u, v)| Target { u, v })
-                                        .collect();
-                                    Stage::Validating {
-                                        fit,
-                                        points: vpoints,
-                                        next: 0,
-                                        retries: 0,
-                                        point_start_ms: None,
-                                        current_preds: Vec::new(),
-                                        current_features: Vec::new(),
-                                        errors_px: Vec::new(),
-                                        training: training_points,
-                                        validation_samples: Vec::new(),
-                                    }
-                                }
-                                Err(err) => self.fail(
-                                    format!("calibration fit failed: {err}"),
-                                    ts,
-                                    &mut events,
-                                ),
-                            }
+                            self.enter_fitting(all, ts, &mut events)
                         } else {
                             Stage::Training {
                                 points,
@@ -701,14 +714,45 @@ impl CalibrationFlow {
                                 all,
                             }
                         } else {
-                            self.fail(
-                                format!(
-                                    "not enough valid samples at point {next} ({collected}/{})",
-                                    params.min_valid_samples
-                                ),
-                                ts,
-                                &mut events,
-                            )
+                            // Starved point after all retries: skip it and
+                            // continue unless the session's skip budget is
+                            // exhausted (a dense grid tolerates a few gaps).
+                            self.skipped_points += 1;
+                            if self.skipped_points as usize > Self::skip_budget(points.len()) {
+                                self.fail(
+                                    format!(
+                                        "not enough valid samples at point {next} ({collected}/{}; {} points skipped)",
+                                        params.min_valid_samples,
+                                        self.skipped_points
+                                    ),
+                                    ts,
+                                    &mut events,
+                                )
+                            } else {
+                                events.push(CalibrationEvent::PointSkipped {
+                                    phase: CalibrationPhase::Training,
+                                    index: next,
+                                    collected,
+                                    ts_ms: ts,
+                                });
+                                next += 1;
+                                retries = 0;
+                                point_start_ms = None;
+                                current_valid = 0;
+                                if next >= points.len() {
+                                    self.enter_fitting(all, ts, &mut events)
+                                } else {
+                                    Stage::Training {
+                                        points,
+                                        next,
+                                        retries,
+                                        point_start_ms,
+                                        current: Vec::new(),
+                                        current_valid,
+                                        all,
+                                    }
+                                }
+                            }
                         }
                     }
                 } else {

@@ -287,6 +287,13 @@ fn print_live_events(events: &[ControllerEvent]) {
                     collected
                 );
             }
+            ControllerEvent::Calibration(CalibrationEvent::PointSkipped {
+                index,
+                collected,
+                ..
+            }) => {
+                println!("  skipped point {} (only {collected} samples)", *index + 1);
+            }
             ControllerEvent::Calibration(CalibrationEvent::FitCompleted { lambda, .. }) => {
                 println!("  calibration fit complete (lambda={lambda:.4})");
             }

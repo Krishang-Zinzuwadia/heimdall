@@ -326,14 +326,14 @@ fn point_timing_ignores_settle_period_and_retries_on_sparse_samples() {
 }
 
 #[test]
-fn persistent_sample_starvation_fails_after_max_retries() {
+fn persistent_sample_starvation_skips_points_then_fails_at_budget() {
     let mut flow = CalibrationFlow::new(params());
     let mut events = Vec::new();
     let mut ts = 0u64;
     drive_to_training(&mut flow, &mut ts, &mut events);
 
     let mut guard = 0u32;
-    while !flow.is_finished() && guard < 4_000 {
+    while !flow.is_finished() && guard < 12_000 {
         events.extend(flow.update(&no_face(ts)));
         ts += 33;
         guard += 1;
@@ -343,10 +343,47 @@ fn persistent_sample_starvation_fails_after_max_retries() {
     assert_eq!(flow.phase(), CalibrationPhase::Failed);
     let failure = flow.failure().unwrap_or("");
     assert!(failure.contains("not enough valid samples"), "failure: {failure}");
+    // 3x3 grid => skip budget max(9/5, 2) = 2: two points are skipped
+    // before the third starved point aborts the session.
+    let skipped =
+        events.iter().filter(|e| matches!(e, CalibrationEvent::PointSkipped { .. })).count();
+    assert_eq!(skipped, 2, "expected 2 skipped points before abort: {events:?}");
     let retries =
         events.iter().filter(|e| matches!(e, CalibrationEvent::PointRetry { .. })).count();
-    assert_eq!(retries, 2, "default max_retries is 2");
+    assert_eq!(retries, 6, "3 starved points x 2 retries each");
     assert!(events.iter().any(|e| matches!(e, CalibrationEvent::Failed { .. })));
+}
+
+#[test]
+fn starved_point_is_skipped_and_calibration_completes() {
+    let mut flow = CalibrationFlow::new(params());
+    let mut events = Vec::new();
+    let mut ts = 0u64;
+    drive_to_training(&mut flow, &mut ts, &mut events);
+
+    // Starve frames (no face) until the first training point is skipped,
+    // then look at every subsequent target so the session completes.
+    let mut starved = false;
+    let mut guard = 0u32;
+    while !flow.is_finished() && guard < 60_000 {
+        if !starved {
+            events.extend(flow.update(&no_face(ts)));
+            if events.iter().any(|e| matches!(e, CalibrationEvent::PointSkipped { index: 0, .. })) {
+                starved = true;
+            }
+        } else {
+            let (u, v) = flow.current_target().unwrap_or((0.5, 0.5));
+            events.extend(flow.update(&gaze_output(ts, u, v)));
+        }
+        ts += 33;
+        guard += 1;
+    }
+    assert!(flow.is_finished(), "flow should finish");
+    assert!(flow.outcome_cloned().is_some(), "calibration must complete despite one starved point");
+    assert!(
+        events.iter().any(|e| matches!(e, CalibrationEvent::PointSkipped { index: 0, .. })),
+        "first point should be skipped: {events:?}"
+    );
 }
 
 #[test]
