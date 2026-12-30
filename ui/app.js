@@ -97,6 +97,11 @@ async function refreshStatus() {
   renderStatus(status);
 }
 
+function isArmedState(state) {
+  const st = norm(state);
+  return ["arming", "calibrating", "tracking", "paused", "disarming"].includes(st);
+}
+
 function renderStatus(s) {
   currentStatus = s;
   $("version").textContent = "v" + s.version;
@@ -106,7 +111,29 @@ function renderStatus(s) {
   pill.textContent = stateLabel(st);
   pill.className = "pill " + stateClass(st);
 
-  $("session-state").textContent = stateLabel(st) + (s.demo_running ? " · demo running" : "");
+  // Backend badge (LIVE vs DEMO) and the live notice banner.
+  const backendLive = norm(s.backend) !== "demo";
+  const badge = $("backend-badge");
+  badge.textContent = backendLive ? "live" : "demo";
+  badge.className = "badge " + (backendLive ? "live" : "demo");
+  const notice = $("live-notice");
+  if (s.live_error) {
+    notice.textContent = "Live backend problem: " + s.live_error;
+    notice.classList.remove("hidden");
+  } else {
+    notice.classList.add("hidden");
+  }
+
+  const armed = isArmedState(s.state);
+  const busy = !!s.demo_running || !!s.blink_running;
+  $("session-state").textContent =
+    stateLabel(st) + (s.demo_running ? " · demo running" : s.blink_running ? " · blink setup running" : "");
+  $("session-backend").textContent = backendLive ? "live (webcam + ONNX)" : "demo (scripted)";
+  $("session-models").textContent = s.models_verified ? "verified" : s.model_summary || "problem";
+  $("session-camera").textContent = s.camera_info || "—";
+  $("session-listener").textContent = s.listener_active ? "active" : "inactive";
+  $("session-live-thread").textContent = s.live_thread_alive ? "alive" : "stopped";
+  $("session-blink-running").textContent = s.blink_running ? "yes" : "no";
   $("session-epoch").textContent = String(s.epoch);
   $("session-frames").textContent = String(s.frames_processed);
   $("session-clicks").textContent = String(s.clicks_injected);
@@ -163,9 +190,13 @@ function renderStatus(s) {
     ? `present · min ${intent.intent_blink_min_ms} ms · wink ${intent.wink_passed ? "ok" : "not tested"}`
     : "none";
 
-  $("btn-start-demo").disabled = !!s.demo_running;
-  $("btn-recalibrate").disabled = !!s.demo_running;
-  $("btn-run-blink-setup").disabled = !!s.demo_running;
+  $("btn-start-live").disabled = busy || armed || !!s.live_error;
+  $("btn-start-demo").disabled = busy || armed;
+  $("btn-stop-session").disabled = false;
+  $("btn-recalibrate").disabled = busy;
+  $("btn-recalibrate-live").disabled = busy || armed || !!s.live_error;
+  $("btn-run-blink-setup").disabled = busy;
+  $("btn-run-blink-live").disabled = busy || armed || !!s.live_error;
 
   updateOnboarding();
 }
@@ -192,7 +223,36 @@ async function refreshSettings() {
   $("s-model").value = s.vision_model;
   $("s-overlay").checked = !!s.overlay_enabled;
   $("s-debug").checked = !!s.debug_recording;
+  $("s-camera-width").value = s.camera_width;
+  $("s-camera-height").value = s.camera_height;
+  $("s-camera-fps").value = s.camera_fps;
   $("settings-hint").textContent = `Platform default chord: ${s.platform_default_chord}`;
+  await populateCameras(s.camera_index);
+}
+
+/// Populates the camera <select> from `list_cameras`, selecting `selectedIndex`.
+async function populateCameras(selectedIndex) {
+  const select = $("s-camera-index");
+  select.textContent = "";
+  let cameras = [];
+  try {
+    cameras = await invoke("list_cameras");
+  } catch (err) {
+    // Enumeration can fail without a camera; keep a manual index option.
+    cameras = [];
+  }
+  const indices = cameras.length
+    ? cameras.map((entry) => Number(entry.split(":")[0]))
+    : [0];
+  indices.forEach((index) => {
+    const option = document.createElement("option");
+    option.value = String(index);
+    option.textContent = cameras.length
+      ? cameras.find((c) => Number(c.split(":")[0]) === index) || String(index)
+      : `Camera ${index}`;
+    select.appendChild(option);
+  });
+  select.value = String(indices.includes(Number(selectedIndex)) ? Number(selectedIndex) : indices[0]);
 }
 
 function settingsInputFromForm() {
@@ -217,6 +277,10 @@ function settingsInputFromForm() {
     vision_model: $("s-model").value,
     overlay_enabled: $("s-overlay").checked,
     debug_recording: $("s-debug").checked,
+    camera_index: Number($("s-camera-index").value || 0),
+    camera_width: Math.round(num("s-camera-width")),
+    camera_height: Math.round(num("s-camera-height")),
+    camera_fps: Math.round(num("s-camera-fps")),
   };
 }
 
@@ -224,7 +288,15 @@ async function refreshDiagnostics() {
   const d = await invoke("get_diagnostics");
   const s = d.status;
   $("diag-state").textContent = `${stateLabel(norm(s.state))} (epoch ${s.epoch})`;
+  $("diag-backend").textContent = norm(s.backend) !== "demo" ? "live" : "demo";
   $("diag-vision").textContent = d.vision_name;
+  $("diag-pointer-backend").textContent = d.pointer_backend || "—";
+  $("diag-models").textContent =
+    s.models_verified ? `verified (${(d.model_status && d.model_status.models || []).length} model(s))` : s.model_summary || "problem";
+  $("diag-camera").textContent = s.camera_info || "—";
+  $("diag-listener").textContent = d.listener || "—";
+  $("diag-live-thread").textContent = s.live_thread_alive ? "alive" : "stopped";
+  $("diag-live-error").textContent = s.live_error || "none";
   $("diag-platform").textContent = d.platform;
   $("diag-version").textContent = d.version;
   $("diag-pointer").textContent = `${d.pointer_actions} / ${d.pointer_clicks}`;
@@ -517,6 +589,16 @@ function wireUi() {
     tab.addEventListener("click", () => switchTab(tab.dataset.tab));
   });
 
+  $("btn-start-live").addEventListener("click", async () => {
+    try {
+      await invoke("start_live_session");
+      setActivity("Live session arming — look at the screen (camera opens while armed)…");
+      scheduleRefresh(200);
+    } catch (err) {
+      toast(String(err));
+    }
+  });
+
   $("btn-start-demo").addEventListener("click", async () => {
     try {
       await invoke("start_demo_session");
@@ -527,11 +609,42 @@ function wireUi() {
     }
   });
 
-  $("btn-stop-demo").addEventListener("click", async () => {
+  $("btn-stop-session").addEventListener("click", async () => {
     try {
-      await invoke("stop_demo");
+      await invoke("stop_session");
       setActivity("Stop requested — disarming");
       scheduleRefresh(200);
+    } catch (err) {
+      toast(String(err));
+    }
+  });
+
+  $("btn-recalibrate-live").addEventListener("click", async () => {
+    try {
+      await invoke("recalibrate_live");
+      setActivity("Live calibration starting — watch the overlay dots…");
+      switchTab("calibration");
+      scheduleRefresh(200);
+    } catch (err) {
+      toast(String(err));
+    }
+  });
+
+  $("btn-run-blink-live").addEventListener("click", async () => {
+    try {
+      await invoke("run_blink_setup_live");
+      $("blink-live").textContent = "Live blink setup starting (camera opens ~30 s)…";
+      scheduleRefresh(200);
+    } catch (err) {
+      toast(String(err));
+    }
+  });
+
+  $("btn-refresh-cameras").addEventListener("click", async () => {
+    try {
+      const current = Number($("s-camera-index").value || 0);
+      await populateCameras(current);
+      toast("Camera list refreshed");
     } catch (err) {
       toast(String(err));
     }
@@ -689,6 +802,14 @@ function wireUi() {
   });
   $("onb-run-cal").addEventListener("click", async () => {
     try {
+      await invoke("recalibrate_live");
+      setActivity("Live calibration starting — watch the overlay dots…");
+    } catch (err) {
+      toast(String(err));
+    }
+  });
+  $("onb-run-cal-demo").addEventListener("click", async () => {
+    try {
       await invoke("start_demo_session");
       setActivity("Calibration demo starting (watch the overlay)…");
     } catch (err) {
@@ -697,6 +818,14 @@ function wireUi() {
   });
   $("onb-run-blink").addEventListener("click", async () => {
     try {
+      await invoke("run_blink_setup_live");
+      $("blink-live").textContent = "Live blink setup starting (camera opens ~30 s)…";
+    } catch (err) {
+      toast(String(err));
+    }
+  });
+  $("onb-run-blink-demo").addEventListener("click", async () => {
+    try {
       await invoke("run_blink_setup_demo");
       $("blink-live").textContent = "Blink setup starting…";
     } catch (err) {
@@ -704,6 +833,14 @@ function wireUi() {
     }
   });
   $("onb-run-practice").addEventListener("click", async () => {
+    try {
+      await invoke("start_live_session");
+      setActivity("Live practice session starting…");
+    } catch (err) {
+      toast(String(err));
+    }
+  });
+  $("onb-run-practice-demo").addEventListener("click", async () => {
     try {
       await invoke("start_demo_session");
       setActivity("Practice demo session starting…");
@@ -717,6 +854,7 @@ async function boot() {
   wireUi();
   await listen("heimdall://event", (event) => handleEventPayload(event.payload));
   await listen("heimdall://toast", (event) => toast(String(event.payload)));
+  await listen("heimdall://live-error", () => scheduleRefresh(60));
   await listen("heimdall://demo-finished", async (event) => {
     await refreshStatus();
     if (event.payload === "blink_setup") switchTab("blink");

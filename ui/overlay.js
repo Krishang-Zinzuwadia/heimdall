@@ -61,7 +61,7 @@ function handleEvent(variant, d) {
       const st = String(d.state ?? "").toLowerCase();
       if (st === "tracking") {
         frame.classList.remove("hidden");
-        showChip("Eyes active — demo session", 1300);
+        showChip("Eyes active", 1300);
       } else if (st === "paused") {
         frame.classList.remove("hidden");
         frame.classList.add("paused");
