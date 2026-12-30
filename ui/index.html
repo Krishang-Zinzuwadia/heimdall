@@ -32,57 +32,62 @@
       <!-- Session -->
       <section class="tab-panel active" id="tab-session">
         <div id="live-notice" class="notice err hidden"></div>
-        <div class="grid two">
+        <div class="card" style="margin-bottom: 14px">
+          <div class="hero-state" id="session-state">—</div>
+          <div class="hero-sub" id="session-hint">Arm a live gaze session with your chord, or start one below.</div>
+          <div class="chips">
+            <span class="chip" id="chip-backend">—</span>
+            <span class="chip" id="chip-models">—</span>
+            <span class="chip" id="chip-camera">—</span>
+            <span class="chip" id="chip-listener">—</span>
+            <span class="chip" id="chip-live-thread">—</span>
+            <span class="chip" id="chip-blink">—</span>
+          </div>
+          <div class="big-actions">
+            <button id="btn-start-live" class="primary">Start live session</button>
+            <button id="btn-start-demo">Run demo</button>
+            <button id="btn-stop-session">Stop / disarm</button>
+          </div>
+          <p class="muted small" style="margin: 6px 0 0">
+            The camera opens only while armed and closes on disarm. The demo runs the same flows with a
+            scripted backend, no camera needed.
+          </p>
+        </div>
+
+        <div class="grid">
           <div class="card">
-            <h2>Session control</h2>
-            <p class="muted">
-              <strong>Start live session</strong> arms a real webcam gaze session: framing check → 9-point
-              calibration (only if no valid profile is stored) → tracking with dwell / long-blink clicks.
-              The camera opens only while armed and closes on disarm. The scripted demo remains available
-              for practice without a camera.
-            </p>
-            <div class="row">
-              <button id="btn-start-live" class="primary">Start live session</button>
-              <button id="btn-start-demo">Run demo</button>
-              <button id="btn-stop-session">Stop / disarm</button>
+            <h2>Live activity</h2>
+            <div id="activity-status" class="muted">Idle. Start a session to see live events.</div>
+            <h3>Clicks</h3>
+            <ol id="clicks-list" class="list"></ol>
+            <div class="row small">
+              <button id="btn-clear-activity" class="ghost">Clear activity</button>
             </div>
-            <div class="kv"><span>State</span><strong id="session-state">—</strong></div>
-            <div class="kv"><span>Backend</span><strong id="session-backend">—</strong></div>
-            <div class="kv"><span>Models</span><strong id="session-models">—</strong></div>
-            <div class="kv"><span>Camera</span><strong id="session-camera">—</strong></div>
-            <div class="kv"><span>Hotkey listener</span><strong id="session-listener">—</strong></div>
-            <div class="kv"><span>Live runtime thread</span><strong id="session-live-thread">—</strong></div>
-            <div class="kv"><span>Blink setup running</span><strong id="session-blink-running">—</strong></div>
+          </div>
+
+          <div class="card">
+            <h2>Session stats</h2>
             <div class="kv"><span>Epoch</span><strong id="session-epoch">—</strong></div>
             <div class="kv"><span>Frames processed</span><strong id="session-frames">—</strong></div>
             <div class="kv"><span>Clicks injected</span><strong id="session-clicks">—</strong></div>
             <div class="kv"><span>Calibration</span><strong id="session-cal">—</strong></div>
-            <h3 style="margin: 14px 0 4px">Cursor trim</h3>
-            <p class="muted">
-              If the reticle sits consistently off from where you are looking, nudge it into place —
-              it applies immediately (even mid-session) and is saved for this display.
+            <h3>Cursor trim</h3>
+            <p class="muted small">
+              Reticle sitting consistently off from where you look? Nudge it into place — applies
+              immediately, saved per display.
             </p>
             <div class="row" id="trim-pad">
               <button data-trim="0,-20" title="Up 20px">&#9650;</button>
               <button data-trim="-20,0" title="Left 20px">&#9664;</button>
               <button data-trim="20,0" title="Right 20px">&#9654;</button>
               <button data-trim="0,20" title="Down 20px">&#9660;</button>
-              <button id="btn-trim-reset">Reset trim</button>
+              <button id="btn-trim-reset" class="ghost">Reset</button>
               <span id="trim-offset" class="muted mono"></span>
-            </div>
-          </div>
-
-          <div class="card">
-            <h2>Live activity</h2>
-            <div id="activity-status" class="muted">Idle. Start the demo session to see live events.</div>
-            <ol id="clicks-list" class="list"></ol>
-            <div class="row small">
-              <button id="btn-clear-activity">Clear activity</button>
             </div>
           </div>
         </div>
 
-        <div class="card">
+        <div class="card" style="margin-top: 14px">
           <h2>Event feed</h2>
           <div id="event-feed" class="event-feed"><span class="muted">No events yet.</span></div>
         </div>

@@ -128,12 +128,23 @@ function renderStatus(s) {
   const busy = !!s.demo_running || !!s.blink_running;
   $("session-state").textContent =
     stateLabel(st) + (s.demo_running ? " · demo running" : s.blink_running ? " · blink setup running" : "");
-  $("session-backend").textContent = backendLive ? "live (webcam + ONNX)" : "demo (scripted)";
-  $("session-models").textContent = s.models_verified ? "verified" : s.model_summary || "problem";
-  $("session-camera").textContent = s.camera_info || "—";
-  $("session-listener").textContent = s.listener_active ? "active" : "inactive";
-  $("session-live-thread").textContent = s.live_thread_alive ? "alive" : "stopped";
-  $("session-blink-running").textContent = s.blink_running ? "yes" : "no";
+  $("session-hint").textContent = armed
+    ? "Look at the screen — dwell or long-blink to click. Press the chord or Esc to disarm."
+    : s.live_error
+    ? "Live backend problem — see the notice above. The demo still works."
+    : "Arm a live gaze session with your chord, or start one below.";
+
+  const chip = (id, text, cls) => {
+    const el = $(id);
+    el.textContent = text;
+    el.className = "chip" + (cls ? " " + cls : "");
+  };
+  chip("chip-backend", backendLive ? "LIVE · webcam + ONNX" : "DEMO · scripted", backendLive ? "ok" : "");
+  chip("chip-models", s.models_verified ? `models verified (${s.model_summary})` : s.model_summary || "model problem", s.models_verified ? "ok" : "bad");
+  chip("chip-camera", s.camera_info || "no camera", s.camera_info ? "" : "bad");
+  chip("chip-listener", s.listener_active ? "hotkey listener active" : "hotkey listener off", s.listener_active ? "ok" : "bad");
+  chip("chip-live-thread", s.live_thread_alive ? "live runtime alive" : "live runtime stopped", s.live_thread_alive ? "ok" : "bad");
+  chip("chip-blink", s.blink_running ? "blink setup running" : "blink setup idle", s.blink_running ? "ok" : "");
   const bias = s.cursor_bias_px;
   $("trim-offset").textContent = bias
     ? `offset (${bias[0] >= 0 ? "+" : ""}${Math.round(bias[0])}, ${bias[1] >= 0 ? "+" : ""}${Math.round(bias[1])}) px`

@@ -58,6 +58,7 @@ function clearTrail() {
 }
 
 function drawTrail() {
+  stepReticle();
   if (trailVisible) {
     const now = performance.now();
     trailPoints = trailPoints.filter((p) => now - p.t <= TRAIL_WINDOW_MS + TRAIL_FADE_MS);
@@ -93,6 +94,43 @@ window.addEventListener("resize", resizeTrailCanvas);
 resizeTrailCanvas();
 requestAnimationFrame(drawTrail);
 
+// --- Fluid reticle ---------------------------------------------------------
+// The reticle glides toward each gaze target (lerp per animation frame) so it
+// feels fluid instead of teleporting between camera frames. The trail keeps
+// the raw points for honest accuracy diagnostics.
+
+const RETICLE_EASE = 0.35;
+let reticleTarget = null; // latest gaze point (screen px)
+let reticlePos = null; // smoothed current point
+let reticleVisible = false;
+
+function placeReticle(sx, sy) {
+  reticleTarget = { x: sx, y: sy };
+  if (!reticleVisible) {
+    reticleVisible = true;
+    reticlePos = { x: sx, y: sy };
+    $("reticle").classList.remove("hidden");
+  }
+}
+
+function hideReticle() {
+  reticleVisible = false;
+  reticleTarget = null;
+  reticlePos = null;
+  $("reticle").classList.add("hidden");
+}
+
+function stepReticle() {
+  if (reticleVisible && reticleTarget && reticlePos) {
+    reticlePos.x += (reticleTarget.x - reticlePos.x) * RETICLE_EASE;
+    reticlePos.y += (reticleTarget.y - reticlePos.y) * RETICLE_EASE;
+    place($("reticle"), reticlePos.x, reticlePos.y);
+    if (dwellActive) {
+      place($("dwell"), reticlePos.x, reticlePos.y);
+    }
+  }
+}
+
 function toScreen(x, y) {
   return {
     sx: (x / DESIGN_W) * window.innerWidth,
@@ -118,11 +156,12 @@ function showChip(text, ms = 1600) {
 }
 
 function hideAll() {
-  ["reticle", "dwell", "click-pulse", "cal-target", "frame"].forEach((id) =>
+  ["dwell", "click-pulse", "cal-target", "frame"].forEach((id) =>
     $(id).classList.add("hidden")
   );
   $("frame").classList.remove("paused", "calibrating");
   dwellActive = false;
+  hideReticle();
   clearTrail();
   const arc = $("dwell-arc");
   arc.style.strokeDasharray = `${DWELL_CIRCUMFERENCE}`;
@@ -159,15 +198,10 @@ function handleEvent(variant, d) {
     }
     case "PointerMoved": {
       const target = d.target;
-      const reticle = $("reticle");
       const pt = toScreen(target.x, target.y);
-      place(reticle, pt.sx, pt.sy);
-      reticle.classList.remove("hidden");
-      reticle.classList.toggle("fixated", !!target.fixation);
+      placeReticle(pt.sx, pt.sy);
+      $("reticle").classList.toggle("fixated", !!target.fixation);
       pushTrailPoint(pt.sx, pt.sy);
-      if (dwellActive) {
-        place($("dwell"), pt.sx, pt.sy);
-      }
       break;
     }
     case "Intent": {
