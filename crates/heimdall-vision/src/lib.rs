@@ -18,11 +18,15 @@ pub mod pipeline;
 pub mod preprocess;
 pub mod quality;
 pub mod scripted;
+pub mod webcam;
+pub mod yunet;
 
 pub use camera::{FrameSource, LatestFrameSlot, NoopFrameSource, SyntheticFrameSource};
 #[cfg(feature = "camera")]
 pub use camera_nokhwa::NokhwaFrameSource;
-pub use decode::{decode_gaze_bins, normalized_entropy, softmax};
+pub use decode::{
+    decode_gaze_bins, normalized_entropy, softmax, split_gaze_outputs, GazeBinLogits,
+};
 pub use features::assemble_features;
 pub use frame::Frame;
 pub use manifest::{
@@ -43,6 +47,15 @@ pub use preprocess::{
 };
 pub use quality::{evaluate_quality, FrameQuality, QualityConfig};
 pub use scripted::{ScriptedVisionProcessor, VisionStateHandle};
+pub use webcam::{
+    frame_stats, EyeDiagnostics, GeometryObservation, WebcamGeometry, WebcamGeometryConfig,
+    WebcamVision,
+};
+#[cfg(feature = "onnx")]
+pub use yunet::YunetDetector;
+pub use yunet::{
+    decode_yunet_outputs, preprocess_yunet_input, DetectedFace, FaceKeypoints, KeypointFaceDetector,
+};
 
 /// Crate identifier used in diagnostics.
 pub const COMPONENT: &str = "heimdall-vision";
