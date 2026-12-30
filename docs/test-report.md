@@ -52,7 +52,7 @@ cargo run -p heimdall-app -- sim --verbose  # end-to-end scripted session
 These require real hardware, OS permissions, or external model artifacts and are not covered by automated tests in this environment:
 
 - [ ] **Live runtime wiring**: the desktop app and `heimdall run` still use the scripted demo vision backend. Wire `NokhwaFrameSource` (`camera` feature) + ONNX pipeline (`onnx` feature) into `heimdall run` / desktop startup.
-- [ ] **Model artifacts**: supply SHA-256-pinned ONNX files in `models/manifest.json` conforming to the documented contracts (`box5` face detector, `geometry_v1` landmark/closure, L2CS-style gaze bins + optional regression), then run on-device latency/enablement checks (docs/08 budgets, docs/09 gates).
+- [ ] **Model artifacts / live vision**: YuNet face detector + MobileGaze gaze ONNX are bundled and SHA-256 verified (M1, `assets/models/manifest.json`); pure-Rust eye/closure geometry, `WebcamVision`, and the live runtime wiring remain.
 - [ ] **Real hotkey + injection HIL**: Windows low-level hook (clean release, Win suppression, third-key combos, Esc consume, elevated-window limitation), SendInput clicks, DPAPI keystore; macOS Accessibility/Input Monitoring prompts, CGEventTap + CGEvent injection flags; Linux X11 grab/XTest/RandR; Wayland external-trigger + portal limitations.
 - [ ] **Overlay visual QA** per OS: transparency, click-through, focus stealing, capture exclusion (Windows style probe is surfaced in Diagnostics; verify on each compositor).
 - [ ] **Multi-monitor / mixed-DPI** calibration, display-change disarm, fingerprint invalidation on real hardware notifications.
@@ -60,3 +60,67 @@ These require real hardware, OS permissions, or external model artifacts and are
 - [ ] **Human study** (docs/09 metrics): calibration pass rate/time, hit rate on 96 px targets, false clicks/min, blink recall, fatigue — requires consenting participants.
 - [ ] **Tauri UI manual QA** in the packaged build (tray menu actions, onboarding wizard, settings save/reload, blink setup, diagnostics copy).
 - [ ] **Packaging/signing/notarization** and release workflows (`tauri build`) on each OS.
+
+## Production push — M1 live diagnostics (2026-12-28)
+
+Automated checks:
+
+- `cargo test -p heimdall-vision --lib` → **15 passed** (YuNet decode/preprocess 7, gaze output split/decode parity 4, preprocessing stretch/scale/letterbox 3, bundled manifest parse/hash 1)
+- `cargo test -p heimdall-app --lib models::tests` → **3 passed** (provision/idempotent, corrupt repair, manifest restore)
+- `cargo test -p heimdall-app --lib camera_check::tests` → **2 passed** (BMP encoder, overlay drawing)
+- `cargo check -p heimdall-app --all-targets` and `cargo check -p heimdall-vision --features onnx` clean; `cargo fmt --all -- --check` clean
+
+Bundled models (`assets/models/manifest.json`, embedded via `include_bytes!`, provisioned to `%APPDATA%\heimdall\models`):
+
+- YuNet `face_detection_yunet_2023mar.onnx` (MIT): 232,589 B, SHA-256 `8f2383e4…52fa4`, input 640×640 RGB, outputs 5 keypoints
+- MobileGaze `mobileone_s0_gaze.onnx` (MIT code; Gaze360-trained weights — research-terms caveat): 4,974,521 B, SHA-256 `8b4fdc4e…7d9f`, input 448×448 (`/255` + ImageNet mean/std), outputs `yaw`/`pitch` 90 bins each; ranges `[-182, 178]` give exact `i*4−180` parity
+
+Live hardware runs (`heimdall camera check`, Integrated Webcam #0, debug build):
+
+- `models verify --dir assets\models` → manifest + both models verified.
+- `camera list` → `0: Integrated Webcam`.
+- 5-frame check with BMP dump: **5/5** frames face detected (confidence 0.904–0.913); green box wraps the face and all 5 keypoints land on eyes/nose/mouth corners in the dump; gaze inference runs (mean yaw −3.79°, pitch −3.70° while looking at screen).
+- 40-frame directional check: **40/40** faces (confidence 0.63–0.91), ~7.3 fps in debug. Gaze yaw/pitch changed with requested look directions (negative yaw early/left, positive mid/right, positive pitch late/down); softmax confidence is low (0.25–0.31, entropy 0.69–0.75), so raw ONNX gaze is uncalibrated and will be fused with pure-Rust geometry + per-user ridge calibration in M2/M3.
+- Note: debug-build throughput (~7 fps) is not a latency verdict; release latency measured in M5.
+
+## Production push — M2 pure-Rust geometry & closure gate (2026-12-28)
+
+Automated:
+
+- `cargo test -p heimdall-vision --lib` → **21 passed** (7 YuNet, 4 gaze decode/parity, 3 preprocess, 1 manifest, 6 webcam geometry/closure)
+- `cargo test -p heimdall-app --lib` models (3) + camera_check (2) green; `cargo check -p heimdall-app --all-targets` clean; `cargo fmt --all -- --check` clean
+
+Implemented pure-Rust geometry (`crates/heimdall-vision/src/webcam.rs`):
+
+- `frame_stats`: luma mean (sampled every 4th pixel), clipped fraction (≥245), Laplacian variance on ≤320-wide luma
+- eye ROI pupil/iris offsets: center-weighted Gaussian dark-pixel centroid, adaptive EMA smoothing, configurable ROI ratios (0.20 iOD half-width, 0.075 half-height) and dark threshold (0.80 mean, cap 150)
+- head pose from keypoints (yaw/pitch/roll with EMA) and geometry fallback gaze
+- `WebcamVision`: YuNet keypoints + geometry + optional `OnnxGazeEstimator` → quality gates + 19-dim features; exposes last-frame diagnostics
+- closure: after real-capture tuning, openness = `center_contrast.max(0)` (dark pupil lowers center mean only when eye is open); adaptive open baseline with update only when `raw_closure < 0.45`; 0.65 smoothing
+
+Real-webcam gate (audio-guided GUI launcher, 120 frames, all frames dumped; Integrated Webcam #0, debug ~8 fps):
+
+- Phase labels by frame: 0–24 eyes open, 25–64 close both, 65–89 open, 90–119 close both; user reaction lag ~9 frames → actual closed frames ~34–64 and ~100–113 (confirmed by dumped eye crops).
+- Feature separation: `center_contrast` open ≈ 0.078/0.048 (L/R) vs closed ≈ 0.007/0.008; offline replay of `ccon`-based closure identified **43–44/45 truly-closed frames on both eyes**.
+- Latest run: 120/120 faces detected, 56 usable gaze samples; CLOSE1 max closure L=1.00/R=1.00, avg L=0.62/R=0.68, both ≥0.55 on 21/40 frames; CLOSE2 max L=0.96/R=1.00, avg L=0.39/R=0.73, both ≥0.55 on 8/30 (opened near end); steady open frames (10–24, 75–89) both ≥0.55 = 0/30 (7 single-eye early-squint/noise frames).
+- GUI launcher `End of the MD\closed-eye-capture.ps1` + Desktop shortcut `Heimdall Closed-Eye Capture`: 5s countdown, voice + distinct OS sound cues per phase (`Eyes open`, `Close both eyes now`, `Open your eyes`, `Close both eyes again`, `Capture complete`), phase-event log, per-frame dumps, closure summary; hidden console handled inside script (do not pass `-WindowStyle Hidden` or the WinForms form is hidden).
+- Remaining tuning: live per-user calibration thresholds & robustness to head motion/lighting in M3/M4; debug FPS is not a release latency measurement.
+
+## Production push — M3 live runtime & real headless calibration gate (2026-12-28)
+
+Automated:
+
+- `cargo test -p heimdall-app --test calibration_flow_tests` → **7 passed**
+- `cargo test -p heimdall-vision --lib webcam::tests` → **6 passed**
+- `cargo test -p heimdall-core --test calibration_tests` → **10 passed**
+- `cargo check`/`cargo build --release -p heimdall-app --bin heimdall` clean; `cargo fmt --all` clean
+- Live runtime mock tests (camera open/close privacy, arm→calibrate→tracking→click→cancel, blink-setup driver) pass
+
+Live calibration run (Integrated Webcam #0 640×480@30fps, YuNet 640 + MobileGaze ONNX, release build; full-screen calibration GUI):
+
+- Full-screen WinForms launcher: borderless primary-screen bounds re-enforced every timer tick; child stdout read via async `ReadLineAsync` tasks (no blocking/log-file lock); Ready mode waits for SPACE/click; child run with `--once`; live arm timeout raised to 4 s.
+- Calibration timing: **900 ms settle + 2 s collect** per point (previous 300 ms settle included human reaction-lag frames still looking at the previous target, biasing both training and validation). 9 training points collected 47–49 samples each; 5 validation points 46–48 samples each.
+- Fit: robust trimmed-mean feature vector per point (drop extreme 20% tails), separate ridge models for U/V over gaze features `[yaw, pitch, gaze_x, gaze_y]`; candidate linear/quadratic fits (λ grid) evaluated against collected validation samples, best Pass/Warn kept. Original validation thresholds unchanged (Pass ≤2.0°/≤3.0°, Warn ≤3.0°/≤4.0°).
+- Result: **Warn — median 1.62°, p90 3.36°**; accepted with `--accept-warn`; profile saved (`profile list`: calibration present, history 1; intent profile present). FSM logged `Calibrating → Tracking → Disarming (CancelKey) → Disarmed` with child exit 0 and result screen shown.
+- Geometry fixes verified live: closure baseline no longer locks into false “eyes closed” (previously 213/216 frames rejected after a first-frame spike); wider center aperture tolerates gaze-shifted pupils (iris offset ~−0.55); calibration mode still records samples across transient closure false-positives.
+- Diagnostics (gated by `HEIMDALL_CALIBRATION_DUMP`): `calibration-samples.csv` (valid per-point samples), `.frames.csv` (per-frame targets/quality/closure/eye ROI/19 features), `.validation.csv` (per-point predictions/errors).

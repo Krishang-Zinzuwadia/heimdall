@@ -290,6 +290,21 @@ impl Default for VisionConfig {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CameraConfig {
+    pub index: u32,
+    pub width: u32,
+    pub height: u32,
+    pub fps: u32,
+}
+
+impl Default for CameraConfig {
+    fn default() -> Self {
+        Self { index: 0, width: 640, height: 480, fps: 30 }
+    }
+}
+
 /// Overlay reticle style.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
@@ -341,6 +356,7 @@ pub struct Config {
     pub cursor: CursorConfig,
     pub intent: IntentSettings,
     pub vision: VisionConfig,
+    pub camera: CameraConfig,
     pub overlay: OverlayConfig,
     pub privacy: PrivacyConfig,
 }
@@ -354,6 +370,7 @@ impl Default for Config {
             cursor: CursorConfig::default(),
             intent: IntentSettings::default(),
             vision: VisionConfig::default(),
+            camera: CameraConfig::default(),
             overlay: OverlayConfig::default(),
             privacy: PrivacyConfig::default(),
         }
@@ -641,6 +658,19 @@ impl Config {
             "vision.min_face_ratio",
             "must be within 0.02..=0.9",
         );
+
+        // Camera
+        check_range(
+            (160..=1920).contains(&self.camera.width),
+            "camera.width",
+            "must be within 160..=1920",
+        );
+        check_range(
+            (120..=1080).contains(&self.camera.height),
+            "camera.height",
+            "must be within 120..=1080",
+        );
+        check_range((5..=60).contains(&self.camera.fps), "camera.fps", "must be within 5..=60");
 
         drop(check_range);
         if issues.is_empty() {

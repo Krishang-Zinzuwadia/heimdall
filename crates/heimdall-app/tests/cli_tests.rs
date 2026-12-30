@@ -151,11 +151,11 @@ fn sim_profile_and_status_end_to_end() {
 }
 
 #[test]
-fn run_command_reports_live_runtime_unavailable() {
-    let out = run(&["run"]);
+fn run_command_requires_an_arming_source_without_hotkey() {
+    let out = run(&["run", "--no-hotkey"]);
     assert!(!out.status.success());
     let err = stderr(&out);
-    assert!(err.contains("unavailable"), "stderr: {err}");
+    assert!(err.contains("no arming source"), "stderr: {err}");
 }
 
 #[test]

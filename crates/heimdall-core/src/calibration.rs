@@ -459,6 +459,87 @@ fn median_sorted(sorted: &[f32]) -> f32 {
     }
 }
 
+/// Fits separate polynomial ridge models for `u` and `v` over selected feature
+/// indices, expressing the result in the fixed [`POLY_TERMS`] layout.
+pub fn fit_poly_ridge_axes(
+    samples: &[CalibrationSample],
+    u_indices: &[usize],
+    v_indices: &[usize],
+    degree: u32,
+    lambda: f64,
+) -> Result<RidgeFit, CalibrationError> {
+    let usable = validate_samples(samples)?;
+    let stats = FeatureStats::fit(&usable);
+    let weights = point_weights(&usable);
+    if u_indices.iter().chain(v_indices.iter()).any(|&idx| idx >= FEATURE_DIM) {
+        return Err(CalibrationError::InvalidSample("feature index out of range".into()));
+    }
+    let degree = degree.clamp(1, 2) as usize;
+    let quadratic_index = |i: usize, j: usize| -> usize {
+        let (a, b) = if i <= j { (i, j) } else { (j, i) };
+        1 + FEATURE_DIM + a * FEATURE_DIM - (a * a.saturating_sub(1)) / 2 + (b - a)
+    };
+    let fit_axis = |indices: &[usize], axis: usize| -> Result<Vec<f64>, CalibrationError> {
+        let m = if degree == 1 {
+            1 + indices.len()
+        } else {
+            1 + indices.len() + indices.len() * (indices.len() + 1) / 2
+        };
+        let mut ata = vec![0.0_f64; m * m];
+        let mut rhs = vec![0.0_f64; m];
+        for (sample, weight) in usable.iter().zip(weights.iter()) {
+            let z = stats.standardize(&sample.features);
+            let mut phi = Vec::with_capacity(m);
+            phi.push(1.0);
+            for &idx in indices {
+                phi.push(z[idx]);
+            }
+            if degree >= 2 {
+                for (a, &ia) in indices.iter().enumerate() {
+                    for &ib in &indices[a..] {
+                        phi.push(z[ia] * z[ib]);
+                    }
+                }
+            }
+            let target = if axis == 0 { sample.target_u } else { sample.target_v } as f64;
+            for i in 0..m {
+                let wphi = weight * phi[i];
+                for j in 0..m {
+                    ata[i * m + j] += wphi * phi[j];
+                }
+                rhs[i] += wphi * target;
+            }
+        }
+        for i in 0..m {
+            ata[i * m + i] += lambda;
+        }
+        solve_linear_multi(&ata, m, &mut rhs, 1)?;
+        Ok(rhs)
+    };
+    let u_sol = fit_axis(u_indices, 0)?;
+    let v_sol = fit_axis(v_indices, 1)?;
+    let mut weights_u = vec![0.0_f64; POLY_TERMS];
+    let mut weights_v = vec![0.0_f64; POLY_TERMS];
+    let scatter = |indices: &[usize], sol: &[f64], weights: &mut [f64]| {
+        weights[0] = sol[0];
+        for (k, &idx) in indices.iter().enumerate() {
+            weights[1 + idx] = sol[1 + k];
+        }
+        if degree >= 2 {
+            let mut pos = 1 + indices.len();
+            for a in 0..indices.len() {
+                for b in a..indices.len() {
+                    weights[quadratic_index(indices[a], indices[b])] = sol[pos];
+                    pos += 1;
+                }
+            }
+        }
+    };
+    scatter(u_indices, &u_sol, &mut weights_u);
+    scatter(v_indices, &v_sol, &mut weights_v);
+    Ok(RidgeFit { standardizer: stats, weights_u, weights_v, lambda })
+}
+
 /// Fits the ridge mapping with LOSO lambda selection and one outlier-rejection refit.
 pub fn fit_ridge(
     samples: &[CalibrationSample],

@@ -3,7 +3,13 @@
 
 pub mod blink_setup;
 pub mod calibration_flow;
+#[cfg(feature = "live")]
+pub mod camera_check;
+pub mod clock;
 pub mod controller;
+#[cfg(feature = "live")]
+pub mod live;
+pub mod models;
 pub mod performance;
 pub mod profile_store;
 pub mod sim;
