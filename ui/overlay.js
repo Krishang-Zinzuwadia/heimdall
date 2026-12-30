@@ -12,6 +12,87 @@ const listen = window.__TAURI__.event.listen;
 let chipTimer = null;
 let dwellActive = false;
 
+// --- Fluid gaze trail ------------------------------------------------------
+// Keeps the recent gaze points for ~700 ms and renders them as a fading
+// tapered line behind the reticle, so tracking smoothness and jitter are
+// visible at a glance. Points older than the window fade out.
+
+const TRAIL_WINDOW_MS = 700;
+const TRAIL_MAX_POINTS = 90;
+const TRAIL_FADE_MS = 350;
+let trailPoints = [];
+let trailVisible = false;
+
+function trailCanvas() {
+  return $("trail");
+}
+
+function resizeTrailCanvas() {
+  const canvas = trailCanvas();
+  const dpr = window.devicePixelRatio || 1;
+  canvas.width = Math.floor(window.innerWidth * dpr);
+  canvas.height = Math.floor(window.innerHeight * dpr);
+  const ctx = canvas.getContext("2d");
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+}
+
+function pushTrailPoint(sx, sy) {
+  const now = performance.now();
+  trailPoints.push({ x: sx, y: sy, t: now });
+  if (trailPoints.length > TRAIL_MAX_POINTS) {
+    trailPoints.shift();
+  }
+  if (!trailVisible) {
+    trailVisible = true;
+    trailCanvas().classList.remove("hidden");
+  }
+}
+
+function clearTrail() {
+  trailPoints = [];
+  trailVisible = false;
+  const canvas = trailCanvas();
+  const ctx = canvas.getContext("2d");
+  ctx.clearRect(0, 0, window.innerWidth, window.innerHeight);
+  canvas.classList.add("hidden");
+}
+
+function drawTrail() {
+  if (trailVisible) {
+    const now = performance.now();
+    trailPoints = trailPoints.filter((p) => now - p.t <= TRAIL_WINDOW_MS + TRAIL_FADE_MS);
+    const canvas = trailCanvas();
+    const ctx = canvas.getContext("2d");
+    ctx.clearRect(0, 0, window.innerWidth, window.innerHeight);
+    if (trailPoints.length >= 2) {
+      ctx.lineCap = "round";
+      ctx.lineJoin = "round";
+      for (let i = 1; i < trailPoints.length; i++) {
+        const a = trailPoints[i - 1];
+        const b = trailPoints[i];
+        const age = now - b.t;
+        const fade = Math.max(0, 1 - age / (TRAIL_WINDOW_MS + TRAIL_FADE_MS));
+        const w = 1.5 + 3.5 * (i / trailPoints.length);
+        ctx.strokeStyle = `rgba(96, 180, 255, ${(0.55 * fade).toFixed(3)})`;
+        ctx.lineWidth = w;
+        ctx.beginPath();
+        ctx.moveTo(a.x, a.y);
+        ctx.lineTo(b.x, b.y);
+        ctx.stroke();
+      }
+    }
+    if (trailPoints.length === 0) {
+      trailVisible = false;
+      canvas.classList.add("hidden");
+    }
+  }
+  requestAnimationFrame(drawTrail);
+}
+
+window.addEventListener("resize", resizeTrailCanvas);
+resizeTrailCanvas();
+requestAnimationFrame(drawTrail);
+
 function toScreen(x, y) {
   return {
     sx: (x / DESIGN_W) * window.innerWidth,
@@ -42,6 +123,7 @@ function hideAll() {
   );
   $("frame").classList.remove("paused", "calibrating");
   dwellActive = false;
+  clearTrail();
   const arc = $("dwell-arc");
   arc.style.strokeDasharray = `${DWELL_CIRCUMFERENCE}`;
   arc.style.strokeDashoffset = `${DWELL_CIRCUMFERENCE}`;
@@ -82,6 +164,7 @@ function handleEvent(variant, d) {
       place(reticle, pt.sx, pt.sy);
       reticle.classList.remove("hidden");
       reticle.classList.toggle("fixated", !!target.fixation);
+      pushTrailPoint(pt.sx, pt.sy);
       if (dwellActive) {
         place($("dwell"), pt.sx, pt.sy);
       }
@@ -172,6 +255,17 @@ function handleIntent(d) {
         showChip("Wink ignored (right-click off)", 1500);
       } else if (d.reason === "spatial_guard_failed") {
         showChip("Blink ignored — gaze not settled", 1500);
+      }
+      break;
+    }
+    case "blink_feedback": {
+      const kind = String(d.kind ?? "");
+      const held = Math.round(d.duration_ms ?? 0);
+      const need = Math.round(d.intent_min_ms ?? 0);
+      if (kind === "asymmetric_noisy") {
+        showChip(`Blink uneven — one eye weak (${held} ms)`, 1900);
+      } else if (kind === "involuntary" || kind === "involuntary_doublet") {
+        showChip(`Blink ${held} ms — hold ≥ ${need} ms to click`, 1900);
       }
       break;
     }

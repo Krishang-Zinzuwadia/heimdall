@@ -313,6 +313,25 @@ impl BlinkTracker {
                 let start_ms = l.start_ms.min(r.start_ms);
                 let end_ms = l.end_ms.max(r.end_ms);
                 if !both {
+                    // Weak-eye tolerance: a real both-eye intentional blink can
+                    // produce an unbalanced pair when one eye's closure signal
+                    // is noisy or barely crosses the close threshold (common
+                    // with plain-RGB geometry in uneven lighting). Duration is
+                    // the intent discriminator, so a pair whose longer eye held
+                    // past `intent_blink_min_ms` still classifies as an
+                    // intentional long blink instead of being silently
+                    // discarded as asymmetric noise.
+                    if longer >= t.intent_blink_min_ms {
+                        return Some(BlinkEvent {
+                            kind: BlinkKind::IntentionalLongBlink,
+                            start_ms,
+                            end_ms,
+                            duration_ms: longer,
+                            wink_eye: None,
+                            left_ms: Some(l.duration_ms),
+                            right_ms: Some(r.duration_ms),
+                        });
+                    }
                     return Some(BlinkEvent {
                         kind: BlinkKind::AsymmetricNoisy,
                         start_ms,

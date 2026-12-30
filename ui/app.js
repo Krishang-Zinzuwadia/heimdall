@@ -351,8 +351,7 @@ function formatEventLine(variant, d) {
     case "Intent":
       return `intent: ${d.type}${d.progress != null ? " " + Math.round(d.progress * 100) + "%" : ""}${
         d.reason ? " · " + d.reason : ""
-      }${d.kind ? " · " + d.kind : ""}`;
-    case "Calibration":
+      }${d.kind ? " · " + d.kind : ""}`;    case "Calibration":
       return `calibration: ${calibrationEventText(d)}`;
     case "CalibrationCompleted":
       return `calibration ${cap(norm(d.status))} — median ${fmt(d.median_deg)}°, p90 ${fmt(d.p90_deg)}°`;
@@ -463,6 +462,15 @@ function handleEventPayload(payload) {
       else if (d.type === "blink_ignored") setActivity(`Blink ignored (${d.kind}): ${d.reason}`);
       else if (d.type === "pointer_freeze") setActivity(d.frozen ? "Pointer frozen (eyes closed)" : "Eyes open — reacquiring");
       else if (d.type === "state_changed") setActivity(`Intent state → ${d.state}`);
+      else if (d.type === "blink_feedback") {
+        const held = Math.round(d.duration_ms ?? 0);
+        const need = Math.round(d.intent_min_ms ?? 0);
+        if (d.kind === "asymmetric_noisy") {
+          setActivity(`Blink uneven — one eye weak (${held} ms)`);
+        } else {
+          setActivity(`Blink ${held} ms — hold ≥ ${need} ms to click`);
+        }
+      }
       break;
     }
     case "Calibration": {

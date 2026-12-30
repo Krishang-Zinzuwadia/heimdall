@@ -41,6 +41,14 @@ body {
   display: none !important;
 }
 
+#trail {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+
 #reticle,
 #dwell,
 #click-pulse,
@@ -53,8 +61,8 @@ body {
 }
 
 #reticle {
-  width: 34px;
-  height: 34px;
+  width: 46px;
+  height: 46px;
   transition: opacity 0.12s ease;
 }
 
@@ -62,7 +70,7 @@ body {
   position: absolute;
   inset: 0;
   border-radius: 50%;
-  border: 2px solid rgba(96, 180, 255, 0.95);
+  border: 2.5px solid rgba(96, 180, 255, 0.95);
   box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.45), 0 0 16px rgba(96, 180, 255, 0.45);
 }
 
@@ -70,9 +78,9 @@ body {
   position: absolute;
   left: 50%;
   top: 50%;
-  width: 5px;
-  height: 5px;
-  margin: -2.5px 0 0 -2.5px;
+  width: 7px;
+  height: 7px;
+  margin: -3.5px 0 0 -3.5px;
   border-radius: 50%;
   background: #ffffff;
   box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.5);

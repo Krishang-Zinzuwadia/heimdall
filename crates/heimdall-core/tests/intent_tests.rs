@@ -789,3 +789,53 @@ fn pointer_freeze_is_emitted_on_closure_edges() {
     assert!(click_info(&reopen).is_none());
     let _ = Point::new(0.0, 0.0);
 }
+
+#[test]
+fn weak_eye_asymmetric_long_pair_still_intentional() {
+    // One eye barely crosses the close threshold (weak signal / uneven
+    // lighting): the pair fails the overlap/duration-match gate, but the
+    // longer eye held past the intentional minimum, so it must still
+    // classify as an intentional long blink instead of asymmetric noise.
+    let mut t = tracker();
+    let mut ts = 0u64;
+    let mut events = Vec::new();
+    frames(&mut t, &mut ts, 2, 0.0, 0.0, &mut events);
+    // Left eye closed ~600 ms; right eye closed ~600 ms but only weakly
+    // crossing the threshold late, producing a short, late episode.
+    for _ in 0..30 {
+        events.extend(t.update(blink_input(ts, 1.0, 0.0)));
+        ts += 10;
+    }
+    for _ in 0..30 {
+        events.extend(t.update(blink_input(ts, 1.0, 1.0)));
+        ts += 10;
+    }
+    for _ in 0..30 {
+        events.extend(t.update(blink_input(ts, 1.0, 0.0)));
+        ts += 10;
+    }
+    frames(&mut t, &mut ts, 60, 0.0, 0.0, &mut events);
+    assert!(!events.is_empty(), "expected a classified blink event");
+    let long = events.iter().find(|e| e.duration_ms >= 450).expect("long event");
+    assert_eq!(long.kind, BlinkKind::IntentionalLongBlink, "events: {events:?}");
+    assert!(long.left_ms.is_some() && long.right_ms.is_some());
+}
+
+#[test]
+fn short_asymmetric_pair_stays_noisy() {
+    let mut t = tracker();
+    let mut ts = 0u64;
+    let mut events = Vec::new();
+    frames(&mut t, &mut ts, 2, 0.0, 0.0, &mut events);
+    for _ in 0..10 {
+        events.extend(t.update(blink_input(ts, 1.0, 0.0)));
+        ts += 10;
+    }
+    for _ in 0..6 {
+        events.extend(t.update(blink_input(ts, 1.0, 1.0)));
+        ts += 10;
+    }
+    frames(&mut t, &mut ts, 60, 0.0, 0.0, &mut events);
+    assert!(!events.is_empty());
+    assert_eq!(events[0].kind, BlinkKind::AsymmetricNoisy, "events: {events:?}");
+}
