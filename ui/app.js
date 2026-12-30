@@ -134,6 +134,10 @@ function renderStatus(s) {
   $("session-listener").textContent = s.listener_active ? "active" : "inactive";
   $("session-live-thread").textContent = s.live_thread_alive ? "alive" : "stopped";
   $("session-blink-running").textContent = s.blink_running ? "yes" : "no";
+  const bias = s.cursor_bias_px;
+  $("trim-offset").textContent = bias
+    ? `offset (${bias[0] >= 0 ? "+" : ""}${Math.round(bias[0])}, ${bias[1] >= 0 ? "+" : ""}${Math.round(bias[1])}) px`
+    : "";
   $("session-epoch").textContent = String(s.epoch);
   $("session-frames").textContent = String(s.frames_processed);
   $("session-clicks").textContent = String(s.clicks_injected);
@@ -653,6 +657,39 @@ function wireUi() {
       const current = Number($("s-camera-index").value || 0);
       await populateCameras(current);
       toast("Camera list refreshed");
+    } catch (err) {
+      toast(String(err));
+    }
+  });
+
+  // Cursor trim: click nudges 20 px; holding a button repeats. Applies live
+  // to an armed session and persists per display.
+  const TRIM_REPEAT_MS = 180;
+  document.querySelectorAll("#trim-pad [data-trim]").forEach((button) => {
+    let timer = null;
+    const [dx, dy] = button.dataset.trim.split(",").map(Number);
+    const nudge = async () => {
+      try {
+        const status = await invoke("nudge_cursor", { dx, dy });
+        renderStatus(status);
+      } catch (err) {
+        toast(String(err));
+      }
+    };
+    button.addEventListener("mousedown", (event) => {
+      event.preventDefault();
+      nudge();
+      timer = setInterval(nudge, TRIM_REPEAT_MS);
+    });
+    ["mouseup", "mouseleave", "blur"].forEach((kind) =>
+      button.addEventListener(kind, () => clearInterval(timer))
+    );
+  });
+  $("btn-trim-reset").addEventListener("click", async () => {
+    try {
+      const status = await invoke("reset_cursor_bias");
+      renderStatus(status);
+      toast("Cursor trim reset");
     } catch (err) {
       toast(String(err));
     }

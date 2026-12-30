@@ -349,6 +349,60 @@ impl Controller {
         self.intent_profile.as_ref()
     }
 
+    /// Current cursor trim (recentre bias) for the active display, in logical
+    /// pixels `[x, y]`, or `None` when the display is not calibrated.
+    pub fn cursor_bias(&self) -> Option<[f32; 2]> {
+        let profile = self.calibration.as_ref()?;
+        let display_id = self.active_display.id.to_string();
+        profile
+            .mapping
+            .displays
+            .iter()
+            .find(|d| d.display_id == display_id)
+            .map(|d| d.bias_recentre_px)
+    }
+
+    /// Live cursor trim: nudges the active display's recentre bias by
+    /// `(dx_px, dy_px)` logical pixels, applies immediately to gaze
+    /// prediction, and persists the profile so the trim survives restarts.
+    /// Positive `dx` moves the gaze target right, positive `dy` moves it down.
+    pub fn nudge_cursor(&mut self, dx_px: f32, dy_px: f32) -> Result<[f32; 2], String> {
+        self.adjust_cursor_bias(|bias| {
+            bias[0] = (bias[0] + dx_px).clamp(-600.0, 600.0);
+            bias[1] = (bias[1] + dy_px).clamp(-600.0, 600.0);
+        })
+    }
+
+    /// Clears the cursor trim for the active display (and persists).
+    pub fn reset_cursor_bias(&mut self) -> Result<[f32; 2], String> {
+        self.adjust_cursor_bias(|bias| *bias = [0.0, 0.0])
+    }
+
+    fn adjust_cursor_bias(
+        &mut self,
+        apply: impl FnOnce(&mut [f32; 2]),
+    ) -> Result<[f32; 2], String> {
+        let display_id = self.active_display.id.to_string();
+        let (updated, profile) = {
+            let profile = self
+                .calibration
+                .as_mut()
+                .ok_or_else(|| "no stored calibration to trim".to_string())?;
+            let display = profile
+                .mapping
+                .displays
+                .iter_mut()
+                .find(|d| d.display_id == display_id)
+                .ok_or_else(|| "the active display has no calibration".to_string())?;
+            apply(&mut display.bias_recentre_px);
+            (display.bias_recentre_px, profile.clone())
+        };
+        self.store
+            .save_calibration(&profile)
+            .map_err(|e| format!("saving cursor trim failed: {e}"))?;
+        Ok(updated)
+    }
+
     pub fn active_display(&self) -> &DisplayInfo {
         &self.active_display
     }

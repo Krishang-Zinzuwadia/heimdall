@@ -57,6 +57,19 @@
             <div class="kv"><span>Frames processed</span><strong id="session-frames">—</strong></div>
             <div class="kv"><span>Clicks injected</span><strong id="session-clicks">—</strong></div>
             <div class="kv"><span>Calibration</span><strong id="session-cal">—</strong></div>
+            <h3 style="margin: 14px 0 4px">Cursor trim</h3>
+            <p class="muted">
+              If the reticle sits consistently off from where you are looking, nudge it into place —
+              it applies immediately (even mid-session) and is saved for this display.
+            </p>
+            <div class="row" id="trim-pad">
+              <button data-trim="0,-20" title="Up 20px">&#9650;</button>
+              <button data-trim="-20,0" title="Left 20px">&#9664;</button>
+              <button data-trim="20,0" title="Right 20px">&#9654;</button>
+              <button data-trim="0,20" title="Down 20px">&#9660;</button>
+              <button id="btn-trim-reset">Reset trim</button>
+              <span id="trim-offset" class="muted mono"></span>
+            </div>
           </div>
 
           <div class="card">

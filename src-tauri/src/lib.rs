@@ -131,6 +131,8 @@ pub struct StatusView {
     pub live_error: Option<String>,
     /// Human-readable camera description.
     pub camera_info: Option<String>,
+    /// Current cursor trim for the active display, logical px `[x, y]`.
+    pub cursor_bias_px: Option<[f32; 2]>,
     pub calibration_valid: bool,
     pub calibration: Option<CalibrationSummaryView>,
     pub intent_profile: Option<IntentSummaryView>,
@@ -477,6 +479,13 @@ fn status_view(state: &AppState) -> StatusView {
             .unwrap_or_else(|_| "model status unavailable".into()),
         live_error: state.live_error.lock().ok().and_then(|s| s.clone()),
         camera_info: state.camera_info.lock().ok().and_then(|s| s.clone()),
+        cursor_bias_px: {
+            let ctrl = match state.controller.lock() {
+                Ok(guard) => guard,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            ctrl.cursor_bias()
+        },
         calibration_valid,
         calibration,
         intent_profile,
@@ -613,6 +622,24 @@ fn recalibrate_live(app: AppHandle) -> Result<(), String> {
 fn list_cameras() -> Result<Vec<String>, String> {
     heimdall_vision::camera_nokhwa::list_cameras()
         .map_err(|e| format!("listing cameras failed: {e}"))
+}
+
+#[tauri::command]
+fn nudge_cursor(state: State<'_, AppState>, dx: f32, dy: f32) -> Result<StatusView, String> {
+    {
+        let mut ctrl = lock_controller(&state)?;
+        ctrl.nudge_cursor(dx, dy)?;
+    }
+    Ok(status_view(&state))
+}
+
+#[tauri::command]
+fn reset_cursor_bias(state: State<'_, AppState>) -> Result<StatusView, String> {
+    {
+        let mut ctrl = lock_controller(&state)?;
+        ctrl.reset_cursor_bias()?;
+    }
+    Ok(status_view(&state))
 }
 
 #[tauri::command]
@@ -1025,6 +1052,8 @@ pub fn run() {
             run_blink_setup_demo,
             run_blink_setup_live,
             list_cameras,
+            nudge_cursor,
+            reset_cursor_bias,
             accept_calibration,
             delete_calibration,
             rollback_calibration,
