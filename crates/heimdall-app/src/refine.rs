@@ -18,22 +18,30 @@ use crate::profile_store::ProfileStore;
 /// Options for [`refine_calibration`].
 #[derive(Debug, Clone)]
 pub struct RefineOptions {
+    /// Diagnostic runs to fit from; every run's predictions must have been
+    /// recorded with the same stored refinement state.
+    pub runs: Vec<RefineRun>,
+    /// Treat the supplied runs as recorded without any refinement (skip
+    /// composition with the stored refinement).
+    pub reset_refinement: bool,
+    /// Display to refine; defaults to the first calibrated display.
+    pub display_id: Option<String>,
+}
+
+/// One diagnostic run: tracking dump + dot events, by path.
+#[derive(Debug, Clone)]
+pub struct RefineRun {
     /// Tracking dump CSV (`<base>.tracking.csv`).
     pub tracking_csv: PathBuf,
     /// Dot timestamp CSV (`<base>.events.csv`), rows `ts_ms,seq,u,v,phase`.
     pub events_csv: PathBuf,
-    /// Display to refine; defaults to the first calibrated display.
-    pub display_id: Option<String>,
 }
 
 /// Outcome of a successful refinement fit.
 #[derive(Debug, Clone)]
 pub struct RefineReport {
-    /// Extra event-clock offset (ms) beyond the nominal first-sample alignment
-    /// that produced the best correlation.
-    pub alignment_delta_ms: f64,
-    /// Correlation between true and predicted positions at that alignment.
-    pub correlation: (f32, f32),
+    /// Per-run alignment results (delta ms beyond nominal, correlation).
+    pub alignments: Vec<(f64, (f32, f32))>,
     /// Number of dots with enough settled frames to contribute.
     pub dots_used: usize,
     /// Fitted (and composed) refinement now stored in the profile.
@@ -261,34 +269,44 @@ fn error_px(
     median(&mut errs)
 }
 
-/// Fits and stores an affine refinement from a diagnostic run.
+/// Fits and stores an affine refinement from one or more diagnostic runs.
 ///
-/// The fit measures the current predictions (including any previously stored
-/// refinement), so the new correction is composed with the existing one rather
-/// than replacing it.
+/// Every supplied run must have been recorded with the same stored
+/// refinement state. The fitted correction maps current predictions to the
+/// ground-truth dots and is composed with the stored refinement; pass
+/// `reset_refinement` when the runs predate any refinement (the fit then
+/// replaces the stored value outright).
 pub fn refine_calibration(
     store: &ProfileStore,
     options: &RefineOptions,
 ) -> anyhow::Result<RefineReport> {
-    let events_text = std::fs::read_to_string(&options.events_csv)
-        .with_context(|| format!("reading {}", options.events_csv.display()))?;
-    let tracking_text = std::fs::read_to_string(&options.tracking_csv)
-        .with_context(|| format!("reading {}", options.tracking_csv.display()))?;
-    let dots = parse_events_csv(&events_text);
-    let frames = parse_tracking_csv(&tracking_text)?;
-    if dots.len() < 4 {
-        bail!("events CSV has {} usable dots; need at least 4", dots.len());
+    if options.runs.is_empty() {
+        bail!("no diagnostic runs supplied");
     }
-    if frames.is_empty() {
-        bail!("tracking CSV has no usable prediction frames");
+    let mut all_pairs: Vec<((f32, f32), (f32, f32))> = Vec::new();
+    let mut alignments: Vec<(f64, (f32, f32))> = Vec::new();
+    for run in &options.runs {
+        let events_text = std::fs::read_to_string(&run.events_csv)
+            .with_context(|| format!("reading {}", run.events_csv.display()))?;
+        let tracking_text = std::fs::read_to_string(&run.tracking_csv)
+            .with_context(|| format!("reading {}", run.tracking_csv.display()))?;
+        let dots = parse_events_csv(&events_text);
+        let frames = parse_tracking_csv(&tracking_text)?;
+        if dots.len() < 4 {
+            bail!("{} has {} usable dots; need at least 4", run.events_csv.display(), dots.len());
+        }
+        if frames.is_empty() {
+            bail!("{} has no usable prediction frames", run.tracking_csv.display());
+        }
+        let first_event = dots.iter().map(|d| d.ts_ms).fold(f64::INFINITY, f64::min);
+        let first_frame = frames.iter().map(|f| f.ts_ms).fold(f64::INFINITY, f64::min);
+        let (delta, corr, pairs) = align(&dots, &frames, first_event - first_frame)?;
+        alignments.push((delta, corr));
+        all_pairs.extend(pairs);
     }
 
-    let first_event = dots.iter().map(|d| d.ts_ms).fold(f64::INFINITY, f64::min);
-    let first_frame = frames.iter().map(|f| f.ts_ms).fold(f64::INFINITY, f64::min);
-    let (delta, corr, pairs) = align(&dots, &frames, first_event - first_frame)?;
-
-    let pred: Vec<(f32, f32)> = pairs.iter().map(|p| p.0).collect();
-    let truth: Vec<(f32, f32)> = pairs.iter().map(|p| p.1).collect();
+    let pred: Vec<(f32, f32)> = all_pairs.iter().map(|p| p.0).collect();
+    let truth: Vec<(f32, f32)> = all_pairs.iter().map(|p| p.1).collect();
     let correction = fit_affine_refinement(&pred, &truth)
         .map_err(|err| anyhow::anyhow!("fitting refinement: {err}"))?;
 
@@ -309,21 +327,23 @@ pub fn refine_calibration(
             .ok_or_else(|| anyhow::anyhow!("calibration has no displays"))?,
     };
     let (w, h) = (display.rect.w, display.rect.h);
-    let composed = match display.refinement {
-        Some(existing) => correction.compose_after(existing),
-        None => correction,
+    let composed = if options.reset_refinement {
+        correction
+    } else {
+        match display.refinement {
+            Some(existing) => correction.compose_after(existing),
+            None => correction,
+        }
     };
     display.refinement = Some(composed);
     store.save_calibration(&profile)?;
 
-    let before = AffineRefinement::IDENTITY;
     Ok(RefineReport {
-        alignment_delta_ms: delta,
-        correlation: corr,
-        dots_used: pairs.len(),
+        alignments,
+        dots_used: all_pairs.len(),
         refinement: composed,
-        err_before_px: error_px(&pairs, before, w, h),
-        err_after_px: error_px(&pairs, composed, w, h),
+        err_before_px: error_px(&all_pairs, AffineRefinement::IDENTITY, w, h),
+        err_after_px: error_px(&all_pairs, composed, w, h),
     })
 }
 

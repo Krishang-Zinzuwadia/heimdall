@@ -130,14 +130,19 @@ enum ProfileCommand {
     DeleteIntent,
     /// Delete all stored Heimdall data
     DeleteAll,
-    /// Fit a diagnostic-driven affine refinement from a gaze diagnostic run
+    /// Fit a diagnostic-driven affine refinement from gaze diagnostic runs
     Refine {
-        /// Tracking dump CSV written by the diagnostic (`<base>.tracking.csv`)
+        /// Tracking dump CSV written by the diagnostic (`<base>.tracking.csv`);
+        /// repeat with each `--events` pair to refine from multiple runs
+        #[arg(long = "tracking", required = true)]
+        tracking: Vec<std::path::PathBuf>,
+        /// Dot timestamp CSV written by the diagnostic (`<base>.events.csv`),
+        /// paired with each `--tracking` in order
+        #[arg(long = "events", required = true)]
+        events: Vec<std::path::PathBuf>,
+        /// Runs predate any stored refinement; replace it instead of composing
         #[arg(long)]
-        tracking: std::path::PathBuf,
-        /// Dot timestamp CSV written by the diagnostic (`<base>.events.csv`)
-        #[arg(long)]
-        events: std::path::PathBuf,
+        reset_refinement: bool,
         /// Display id to refine (defaults to the first calibrated display)
         #[arg(long)]
         display: Option<String>,
@@ -526,26 +531,43 @@ fn run() -> Result<()> {
                     store.delete_all_data()?;
                     println!("all Heimdall data deleted from {}", paths.root().display());
                 }
-                ProfileCommand::Refine { tracking, events, display } => {
+                ProfileCommand::Refine { tracking, events, reset_refinement, display } => {
+                    if tracking.len() != events.len() {
+                        bail!(
+                            "got {} --tracking and {} --events; supply matching pairs",
+                            tracking.len(),
+                            events.len()
+                        );
+                    }
                     let options = heimdall_app::refine::RefineOptions {
-                        tracking_csv: tracking.clone(),
-                        events_csv: events.clone(),
+                        runs: tracking
+                            .iter()
+                            .zip(events)
+                            .map(|(tracking_csv, events_csv)| heimdall_app::refine::RefineRun {
+                                tracking_csv: tracking_csv.clone(),
+                                events_csv: events_csv.clone(),
+                            })
+                            .collect(),
+                        reset_refinement: *reset_refinement,
                         display_id: display.clone(),
                     };
                     let report = heimdall_app::refine::refine_calibration(&store, &options)?;
+                    for (i, (delta, corr)) in report.alignments.iter().enumerate() {
+                        println!(
+                            "run {}: alignment delta {:+.0} ms (correlation u={:.2} v={:.2})",
+                            i + 1,
+                            delta,
+                            corr.0,
+                            corr.1
+                        );
+                    }
                     println!(
-                        "alignment delta: {:+.0} ms (correlation u={:.2} v={:.2}, {} dots)",
-                        report.alignment_delta_ms,
-                        report.correlation.0,
-                        report.correlation.1,
-                        report.dots_used
-                    );
-                    println!(
-                        "refinement: gain_u={:.3} gain_v={:.3} offset_u={:+.3} offset_v={:+.3}",
+                        "refinement: gain_u={:.3} gain_v={:.3} offset_u={:+.3} offset_v={:+.3} ({} dots)",
                         report.refinement.gain_u,
                         report.refinement.gain_v,
                         report.refinement.offset_u,
-                        report.refinement.offset_v
+                        report.refinement.offset_v,
+                        report.dots_used
                     );
                     println!(
                         "median per-dot error: {:.0} px -> {:.0} px",
