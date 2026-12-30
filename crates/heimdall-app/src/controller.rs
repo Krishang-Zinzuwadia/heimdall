@@ -35,6 +35,66 @@ use serde::{Deserialize, Serialize};
 use std::time::Instant;
 use thiserror::Error;
 
+/// Tracking-mode per-frame diagnostic dump, enabled with
+/// `HEIMDALL_TRACKING_DUMP=<base>` (CLI or desktop). Writes
+/// `<base>.tracking.csv` with the raw calibration-mapping prediction
+/// (normalised u/v + screen px), the smoothed tracker target, and the last
+/// injected pointer position, so live tracking accuracy can be analysed
+/// against known look targets.
+#[allow(clippy::too_many_arguments)]
+fn dump_tracking_frame(
+    out: &heimdall_vision::VisionOutput,
+    calibration: &Option<CalibrationProfile>,
+    active_display: &heimdall_platform::DisplayInfo,
+    predicted: Option<heimdall_core::tracker::Point>,
+    target: Option<&heimdall_core::tracker::PointerTarget>,
+    last_injected: Option<(f32, f32)>,
+) {
+    use std::io::Write;
+    let Ok(base) = std::env::var("HEIMDALL_TRACKING_DUMP") else {
+        return;
+    };
+    let path = format!("{base}.tracking.csv");
+    let exists = std::path::Path::new(&path).exists();
+    let display_id = active_display.id.to_string();
+    let uv = out.sample.as_ref().and_then(|sample| {
+        calibration.as_ref().and_then(|profile| profile.predict_uv(&display_id, &sample.features))
+    });
+    let mut line = String::new();
+    if !exists {
+        line.push_str(
+            "ts_ms,epoch,face,quality_ok,eyes_closed,drop,confidence,u_pred,v_pred,pred_x,pred_y,target_x,target_y,target_fixation,inj_x,inj_y\n",
+        );
+    }
+    let (px, py) = predicted.map(|p| (p.x, p.y)).unwrap_or((f32::NAN, f32::NAN));
+    let (tu, tv) = uv.unwrap_or((f32::NAN, f32::NAN));
+    let (tx, ty, fix) =
+        target.map(|t| (t.x, t.y, t.fixation)).unwrap_or((f32::NAN, f32::NAN, false));
+    let (ix, iy) = last_injected.unwrap_or((f32::NAN, f32::NAN));
+    line.push_str(&format!(
+        "{},{},{},{},{},{},{:.4},{:.4},{:.4},{:.1},{:.1},{:.1},{:.1},{},{:.1},{:.1}\n",
+        out.ts_ms,
+        out.epoch.0,
+        out.face_present,
+        out.quality.is_ok(),
+        out.quality.eyes_closed,
+        out.drop_reason.map(|r| r.as_str()).unwrap_or("none"),
+        out.confidence,
+        tu,
+        tv,
+        px,
+        py,
+        tx,
+        ty,
+        fix,
+        ix,
+        iy,
+    ));
+    if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
+        let _ = file.write_all(line.as_bytes());
+    }
+}
+
 fn dump_calibration_frame(
     base: &str,
     phase: CalibrationPhase,
@@ -767,6 +827,15 @@ impl Controller {
             quality_ok: out.quality.is_ok(),
         };
         let target = self.tracker.update(&tracker_sample);
+
+        dump_tracking_frame(
+            &out,
+            &self.calibration,
+            &self.active_display,
+            predicted,
+            target.as_ref(),
+            self.last_pointer_sent,
+        );
 
         if let Some(target) = &target {
             if target.epoch == epoch {
