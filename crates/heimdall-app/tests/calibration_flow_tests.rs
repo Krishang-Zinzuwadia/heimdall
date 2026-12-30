@@ -128,7 +128,7 @@ fn training_and_validation_grids() {
     assert!(centre_dist < 0.2, "first point {first:?} not near centre");
 
     let validation = validation_grid();
-    assert_eq!(validation.len(), 5);
+    assert_eq!(validation.len(), 9);
     for (u, v) in &validation {
         assert!(*u > 0.0 && *u < 1.0 && *v > 0.0 && *v < 1.0);
     }
@@ -212,7 +212,13 @@ fn full_calibration_flow_produces_valid_profile() {
     assert_eq!(outcome.validation.status, ValidationStatus::Pass);
     assert!(outcome.validation.median_deg < 0.5, "median {}", outcome.validation.median_deg);
     assert!(outcome.validation.p90_deg < 0.5, "p90 {}", outcome.validation.p90_deg);
-    assert_eq!(outcome.validation.sample_count, 5);
+    // Frame-wise validation: the metric counts per-frame errors, so a
+    // validation dot contributes all of its settled frames.
+    assert!(
+        outcome.validation.sample_count >= 9,
+        "sample_count {}",
+        outcome.validation.sample_count
+    );
 
     let profile = &outcome.profile;
     assert_eq!(profile.layout_fingerprint, "sha256:test");
@@ -261,10 +267,10 @@ fn full_calibration_flow_produces_valid_profile() {
     let validating: Vec<_> =
         started.iter().filter(|(phase, ..)| *phase == CalibrationPhase::Validating).collect();
     assert_eq!(training.len(), 9);
-    assert_eq!(validating.len(), 5);
+    assert_eq!(validating.len(), 9);
     assert_eq!((training[0].1, training[0].2), (0, 9));
     assert_eq!((training[0].3, training[0].4), (0.5, 0.5));
-    assert_eq!((validating[0].1, validating[0].2), (0, 5));
+    assert_eq!((validating[0].1, validating[0].2), (0, 9));
     assert_eq!((validating[0].3, validating[0].4), validation_grid()[0]);
 
     let completed_training = events
