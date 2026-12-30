@@ -217,6 +217,13 @@ pub struct WebcamGeometry {
     offset_smoothed: [[f32; 2]; 2],
     offset_valid: [bool; 2],
     pose_smoothed: Option<HeadPose>,
+    /// Per-eye "sensor artifact" flags: an eye whose closure reads closed
+    /// far longer than a plausible wink while the other eye reads clearly
+    /// open is physically implausible (glare, squint, bad ROI) and its
+    /// closure is suppressed until it genuinely reopens.
+    artifact: [bool; 2],
+    /// When the current single-eye closure streak started (per eye).
+    single_closed_since_ms: [Option<u64>; 2],
     last_epoch: Option<u64>,
 }
 
@@ -229,6 +236,8 @@ impl WebcamGeometry {
             offset_smoothed: [[0.0; 2]; 2],
             offset_valid: [false, false],
             pose_smoothed: None,
+            artifact: [false, false],
+            single_closed_since_ms: [None, None],
             last_epoch: None,
         }
     }
@@ -242,6 +251,8 @@ impl WebcamGeometry {
             self.offset_smoothed = [[0.0; 2]; 2];
             self.offset_valid = [false, false];
             self.pose_smoothed = None;
+            self.artifact = [false, false];
+            self.single_closed_since_ms = [None, None];
             self.last_epoch = Some(epoch);
         }
     }
@@ -253,6 +264,61 @@ impl WebcamGeometry {
     /// Convenience view of the current adaptive open baseline per eye.
     pub fn baselines(&self) -> [Option<f32>; 2] {
         self.baseline_open
+    }
+
+    /// Cross-eye closure arbitration. A single eye reading "closed" while the
+    /// other reads clearly open is a wink — plausible for well under a
+    /// second. A single eye reading "closed" for many seconds while the
+    /// other stays open is physically impossible and marks that eye as a
+    /// sensor artifact (corneal glare, squint, bad ROI). While the artifact
+    /// persists, the bad eye's closure is replaced with the good eye's
+    /// score: real both-eye blinks still pair correctly for click
+    /// classification, the pointer only freezes on genuine closures, and
+    /// the bad eye cannot drop gaze samples on its own. The artifact clears
+    /// when the eye genuinely reopens.
+    fn arbitrate_closure(&mut self, ts_ms: u64, closure: &mut EyeClosureSignal) {
+        const CLOSE_T: f32 = 0.55;
+        const OPEN_T: f32 = 0.30;
+        const SINGLE_EYE_MAX_MS: u64 = 900;
+
+        let scores = [closure.left, closure.right];
+        for x in 0..2 {
+            let y = 1 - x;
+            let score_x = scores[x];
+            let score_y = scores[y];
+            if self.artifact[x] {
+                let reopened = score_x.map(|s| s < OPEN_T).unwrap_or(true);
+                if reopened {
+                    self.artifact[x] = false;
+                    self.single_closed_since_ms[x] = None;
+                } else if let Some(good) = score_y {
+                    // Mirror the good eye so both-eye blinks keep pairing.
+                    if x == 0 {
+                        closure.left = Some(good);
+                    } else {
+                        closure.right = Some(good);
+                    }
+                    continue;
+                }
+            }
+            if let (Some(sx), Some(sy)) = (score_x, score_y) {
+                if sx >= CLOSE_T && sy < OPEN_T {
+                    let since = self.single_closed_since_ms[x].get_or_insert(ts_ms);
+                    if ts_ms.saturating_sub(*since) > SINGLE_EYE_MAX_MS {
+                        self.artifact[x] = true;
+                        self.single_closed_since_ms[x] = None;
+                        // Mirror immediately.
+                        if x == 0 {
+                            closure.left = Some(sy);
+                        } else {
+                            closure.right = Some(sy);
+                        }
+                    }
+                } else if sx < OPEN_T {
+                    self.single_closed_since_ms[x] = None;
+                }
+            }
+        }
     }
 
     pub fn observe(
@@ -303,7 +369,8 @@ impl WebcamGeometry {
 
         let eyes_usable = left_state.closure.is_some() && right_state.closure.is_some();
         let iris = IrisOffsets { left: left_state.offset, right: right_state.offset };
-        let closure = EyeClosureSignal { left: left_state.closure, right: right_state.closure };
+        let mut closure = EyeClosureSignal { left: left_state.closure, right: right_state.closure };
+        self.arbitrate_closure(frame.ts_ms, &mut closure);
 
         let eye_factor = if eyes_usable {
             ((left_state.confidence + right_state.confidence) * 0.5).clamp(0.0, 1.0)
@@ -1041,4 +1108,59 @@ mod tests {
         assert!(closure < 0.2, "closure after epoch reset {closure}");
         assert!(reset.sample.is_some());
     }
+}
+
+#[test]
+fn glare_eye_artifact_mirrors_the_good_eye() {
+    let mut g = WebcamGeometry::new(WebcamGeometryConfig::default());
+    g.sync_epoch(1);
+
+    // Simulate: right eye reads "closed" constantly (glare), left is open.
+    // After the wink window (~900 ms) the right eye must be marked as an
+    // artifact and mirror the left eye's score instead.
+    let mut signal = EyeClosureSignal { left: Some(0.05), right: Some(0.7) };
+    for ts in (0..2_000).step_by(100) {
+        g.arbitrate_closure(ts, &mut signal);
+    }
+    // Single-eye closure beyond the wink window -> right mirrors left.
+    assert!(
+        signal.right.map(|r| (r - 0.05).abs() < 1e-4).unwrap_or(false),
+        "artifact eye must mirror the good eye, got {:?}",
+        signal.right
+    );
+
+    // A genuine both-eye blink while the artifact persists pairs correctly:
+    // both scores rise together.
+    let mut blink = EyeClosureSignal { left: Some(0.95), right: Some(0.9) };
+    g.arbitrate_closure(2_100, &mut blink);
+    assert!(blink.left.map(|l| l >= 0.55).unwrap_or(false));
+    assert!(blink.right.map(|r| r >= 0.55).unwrap_or(false));
+
+    // The glare clears (right score genuinely reopens) -> artifact clears
+    // and independent tracking resumes.
+    let mut reopened = EyeClosureSignal { left: Some(0.05), right: Some(0.1) };
+    g.arbitrate_closure(2_200, &mut reopened);
+    let mut independent = EyeClosureSignal { left: Some(0.05), right: Some(0.65) };
+    g.arbitrate_closure(2_300, &mut independent);
+    // A fresh single-eye closure (real wink) is NOT immediately suppressed.
+    assert!(
+        independent.right.map(|r| (r - 0.65).abs() < 1e-4).unwrap_or(false),
+        "real wink window must be preserved after the artifact clears"
+    );
+}
+
+#[test]
+fn short_wink_is_not_suppressed() {
+    let mut g = WebcamGeometry::new(WebcamGeometryConfig::default());
+    g.sync_epoch(1);
+
+    // A 400 ms single-eye closure (real wink) passes through untouched.
+    let mut signal = EyeClosureSignal { left: Some(0.05), right: Some(0.9) };
+    for ts in (0..400).step_by(50) {
+        g.arbitrate_closure(ts, &mut signal);
+    }
+    assert!(
+        signal.right.map(|r| (r - 0.9).abs() < 1e-4).unwrap_or(false),
+        "wink within the window must not be suppressed"
+    );
 }
