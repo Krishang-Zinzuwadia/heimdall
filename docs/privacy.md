@@ -18,12 +18,15 @@ account, without a network connection, and without sending any data anywhere.
 ## Camera and permission guarantees
 
 - The camera is **closed while disarmed** (hard state gate + tested invariant).
+  It is open only while a session is armed or during the explicit ~30 s guided
+  blink setup, which always closes the camera when it finishes.
 - Only an explicit physical action opens a session: your activation chord, the
   tray menu, or a local `heimdall` command — never a voice command, face, gaze,
   or background schedule.
 - The camera LED and the tray/overlay indicators show when a session is active.
 - Frames are shared only with the local vision pipeline; the settings UI and
-  overlay never receive camera images.
+  overlay never receive camera images. Frames are processed in memory and are
+  never written to disk by default.
 
 ## What is stored locally
 
@@ -60,11 +63,23 @@ account, without a network connection, and without sending any data anywhere.
   after a restart.
 - Do not use Heimdall to monitor people without their knowledge and consent.
 
-## Third-party components
+## Bundled models and third-party components
 
-Model files are not bundled with this repository. Any models you add are your
-responsibility to license and audit (many research gaze/landmark models carry
-non-commercial terms). See `THIRD_PARTY_NOTICES.md`.
+Two ONNX models are bundled in the repository under `assets/models/` and
+provisioned to `%APPDATA%\heimdall\models` on first run (SHA-256 verified,
+self-healing):
+
+- **YuNet 2023mar** face detection — MIT license, Copyright (c) 2020 Shiqi Yu
+  (OpenCV Zoo).
+- **MobileGaze MobileOne S0** gaze estimation — MIT-licensed code, Copyright
+  (c) 2024 Yakhyokhuja Valikhujaev; **the weights are trained on Gaze360,
+  whose dataset terms are research-only**. Personal/local use is the current
+  context; redistributing the weights in a commercial product may require a
+  cleanly licensed or retrained model.
+
+All inference runs locally with the statically linked ONNX Runtime; no frame
+or feature ever leaves the device. See `THIRD_PARTY_NOTICES.md` for the full
+component list.
 
 ## Contact
 

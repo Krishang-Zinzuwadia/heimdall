@@ -124,3 +124,56 @@ Live calibration run (Integrated Webcam #0 640×480@30fps, YuNet 640 + MobileGaz
 - Result: **Warn — median 1.62°, p90 3.36°**; accepted with `--accept-warn`; profile saved (`profile list`: calibration present, history 1; intent profile present). FSM logged `Calibrating → Tracking → Disarming (CancelKey) → Disarmed` with child exit 0 and result screen shown.
 - Geometry fixes verified live: closure baseline no longer locks into false “eyes closed” (previously 213/216 frames rejected after a first-frame spike); wider center aperture tolerates gaze-shifted pupils (iris offset ~−0.55); calibration mode still records samples across transient closure false-positives.
 - Diagnostics (gated by `HEIMDALL_CALIBRATION_DUMP`): `calibration-samples.csv` (valid per-point samples), `.frames.csv` (per-frame targets/quality/closure/eye ROI/19 features), `.validation.csv` (per-point predictions/errors).
+
+## Production push — M4 desktop live wiring & M5 release (2026-12-29)
+
+Automated:
+
+- `cargo test --workspace --features live` → **204 passed, 0 failed**
+  (168 prior + new: 4 gaze decode/parity, 7 YuNet decode, 6 webcam geometry,
+  3 model provisioning, 2 camera-check helpers, 11 heimdall-app live tests
+  incl. LivePump/controller-identity, 3 desktop backend wrapper tests)
+- `cargo check --workspace --all-targets --features live` clean;
+  `cargo fmt --all -- --check` clean
+- `cargo build --release -p heimdall-desktop -p heimdall-app --features
+  heimdall-app/live` clean in 2m52s (ort statically linked; no external
+  onnxruntime.dll required)
+
+M4 desktop wiring verified:
+
+- Switchable live/demo backend wrappers: demo mode never touches the camera
+  or real pointer (unit-tested); live errors surface through the notice
+  banner without killing the app.
+- Persistent live runtime thread: chord listener starts at app launch,
+  parks during demo/blink routines, restarts on settings save
+  (`listener_restart`), disarms + stops the listener on quit
+  (`ExitRequested` teardown).
+- Controller identity preserved: desktop uses
+  `live_controller_options(..., accept_degraded_calibration=false)` — the
+  M3 CLI calibration profile loads as valid in desktop sessions.
+- Commands: `start_live_session`, `stop_session`, `run_blink_setup_live`,
+  `recalibrate_live`, `list_cameras`; settings camera fields round-trip and
+  trigger a listener restart.
+- UI: LIVE/DEMO badge, live notice banner, backend/model/camera/listener
+  status rows, live calibration/blink buttons, onboarding live-first with
+  demo fallback, Settings camera section, diagnostics rows.
+
+Release smoke (Windows host, release binaries):
+
+- `heimdall models verify` → all 2 bundled models verified
+- `heimdall camera list` → `0: Integrated Webcam`
+- `heimdall camera check --frames 3` → 3/3 frames, models loaded, pipeline
+  at ~6.9 fps incl. camera warm-up (no face present, as expected)
+- `heimdall-desktop.exe` launch → process responsive, overlay + indicator
+  windows created, clean stop
+
+Remaining manual acceptance (user at machine, M5.4):
+
+1. **Start live session** with the M3 profile → arms, camera LED on only
+   while armed, gaze tracking, dwell click, long-blink click, prolonged
+   closure ignored, physical mouse preemption, chord/Esc disarm + camera
+   LED off.
+2. Warn accept/reject flow via `Recalibrate (live)` + the pending card.
+3. Live blink setup (~30 s, camera opens then closes).
+4. Settings camera change → save → listener restart; persistence across
+   app restart; demo flows still work.
