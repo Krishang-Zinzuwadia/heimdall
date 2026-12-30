@@ -179,14 +179,23 @@ fn evaluate_validation_fit(
     let rect = params.display_rect;
     let mut errors = Vec::new();
     for group in groups.values() {
-        // Frame-wise: every frame's own prediction error counts, not just the
-        // per-point mean (a single flinch frame is then trimmed, not fatal).
+        // Per-dot mean prediction error (frame noise averages out; the
+        // trimmed_frame_errors gate across dots handles flinch dots).
+        let n = group.len() as f32;
+        let mut mean_u = 0.0_f32;
+        let mut mean_v = 0.0_f32;
         for sample in group {
             let (pu, pv) = fit.predict_uv(&sample.features);
-            let dx = (pu - sample.target_u) * rect.w;
-            let dy = (pv - sample.target_v) * rect.h;
-            errors.push((dx * dx + dy * dy).sqrt());
+            mean_u += pu;
+            mean_v += pv;
         }
+        mean_u /= n;
+        mean_v /= n;
+        let target_u = group.iter().map(|s| s.target_u).sum::<f32>() / n;
+        let target_v = group.iter().map(|s| s.target_v).sum::<f32>() / n;
+        let dx = (mean_u - target_u) * rect.w;
+        let dy = (mean_v - target_v) * rect.h;
+        errors.push((dx * dx + dy * dy).sqrt());
     }
     Some(compute_validation_metrics(&trimmed_frame_errors(&errors, 4.0), params.pixels_per_degree))
 }
@@ -872,15 +881,10 @@ impl CalibrationFlow {
                                 );
                             }
                         }
-                        // Frame-wise validation: every frame's prediction
-                        // error contributes, so one flinch frame is trimmable
-                        // instead of failing the whole session (a per-point
-                        // mean hides which frames were actually bad).
-                        for &(pu, pv) in &current_preds {
-                            let fx = (pu - target.u) * rect.w;
-                            let fy = (pv - target.v) * rect.h;
-                            errors_px.push((fx * fx + fy * fy).sqrt());
-                        }
+                        // The gate uses the per-dot MEAN error (frame noise
+                        // averages out); trimmed_frame_errors then drops a
+                        // flinch dot across the 9-dot set.
+                        errors_px.push(err_px);
                         for &features in &current_features {
                             validation_samples.push(CalibrationSample {
                                 features,

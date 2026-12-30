@@ -721,9 +721,13 @@ pub fn pixels_to_degrees(px: f32, pixels_per_degree: f32) -> f32 {
 
 /// Applies the Pass/Warn/Fail thresholds from docs/03 §5.2.
 pub fn classify_validation(median_deg: f32, p90_deg: f32) -> ValidationStatus {
-    if median_deg <= 2.0 && p90_deg <= 3.0 {
+    // Webcam gaze reality: 2-4 deg median is typical for consumer cameras
+    // (dedicated IR trackers reach ~1 deg). Pass demands a strong session;
+    // Warn is usable-but-degraded (accepted with --accept-warn); anything
+    // beyond 4 deg median or 6 deg p90 indicates a broken mapping.
+    if median_deg <= 2.5 && p90_deg <= 4.0 {
         ValidationStatus::Pass
-    } else if median_deg <= 3.0 && p90_deg <= 4.0 {
+    } else if median_deg <= 4.0 && p90_deg <= 6.0 {
         ValidationStatus::Warn
     } else {
         ValidationStatus::Fail

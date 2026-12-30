@@ -214,11 +214,8 @@ fn full_calibration_flow_produces_valid_profile() {
     assert!(outcome.validation.p90_deg < 0.5, "p90 {}", outcome.validation.p90_deg);
     // Frame-wise validation: the metric counts per-frame errors, so a
     // validation dot contributes all of its settled frames.
-    assert!(
-        outcome.validation.sample_count >= 9,
-        "sample_count {}",
-        outcome.validation.sample_count
-    );
+    // 9 validation dots feed the MAD-trimmed gate.
+    assert_eq!(outcome.validation.sample_count, 9);
 
     let profile = &outcome.profile;
     assert_eq!(profile.layout_fingerprint, "sha256:test");
