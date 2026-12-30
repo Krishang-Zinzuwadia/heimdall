@@ -297,6 +297,7 @@ fn profile_from_fit(fit: &RidgeFit, bias: [f32; 2]) -> CalibrationProfile {
                 weights_v: fit.weights_v.clone(),
                 bias_recentre_px: bias,
                 validation: ValidationMetrics::unvalidated(),
+                refinement: None,
             }],
             selection: "single_display".into(),
         },

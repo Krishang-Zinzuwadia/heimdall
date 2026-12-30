@@ -680,6 +680,7 @@ fn cursor_trim_nudges_predicts_and_persists() {
                 weights_v: vec![0.4],
                 bias_recentre_px: [0.0, 0.0],
                 validation: ValidationMetrics::unvalidated(),
+                refinement: None,
             }],
             selection: "single_display".into(),
         },

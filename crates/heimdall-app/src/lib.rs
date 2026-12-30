@@ -12,6 +12,7 @@ pub mod live;
 pub mod models;
 pub mod performance;
 pub mod profile_store;
+pub mod refine;
 pub mod sim;
 
 /// Application version reported by the CLI and diagnostics.

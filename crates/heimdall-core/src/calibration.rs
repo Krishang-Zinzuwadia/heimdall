@@ -96,6 +96,86 @@ pub enum CalibrationError {
     InvalidSample(String),
     #[error("linear solve failed: {0}")]
     SolveFailed(String),
+    #[error("refinement fit failed: {0}")]
+    RefinementFitFailed(String),
+}
+
+/// Post-calibration affine refinement fitted from diagnostic ground truth.
+///
+/// Applied after the ridge mapping and recentre bias, before clamping:
+/// `u' = gain_u * u + offset_u`, `v' = gain_v * v + offset_v` (normalized
+/// display coordinates). Composes with an existing refinement so repeated
+/// diagnostic rounds converge instead of overwriting each other.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct AffineRefinement {
+    pub gain_u: f32,
+    pub gain_v: f32,
+    pub offset_u: f32,
+    pub offset_v: f32,
+}
+
+impl AffineRefinement {
+    /// Identity (no correction).
+    pub const IDENTITY: Self = Self { gain_u: 1.0, gain_v: 1.0, offset_u: 0.0, offset_v: 0.0 };
+
+    /// Applies the correction to normalized coordinates.
+    pub fn apply(&self, u: f64, v: f64) -> (f64, f64) {
+        (
+            self.gain_u as f64 * u + self.offset_u as f64,
+            self.gain_v as f64 * v + self.offset_v as f64,
+        )
+    }
+
+    /// Composes `self` after `earlier`: applying the result equals applying
+    /// `earlier`, then `self`.
+    pub fn compose_after(&self, earlier: AffineRefinement) -> AffineRefinement {
+        AffineRefinement {
+            gain_u: self.gain_u * earlier.gain_u,
+            gain_v: self.gain_v * earlier.gain_v,
+            offset_u: self.gain_u * earlier.offset_u + self.offset_u,
+            offset_v: self.gain_v * earlier.offset_v + self.offset_v,
+        }
+    }
+}
+
+/// Least-squares per-axis affine correction mapping current `(u, v)`
+/// predictions to ground-truth targets.
+///
+/// Requires at least 4 pairs with meaningful spread on both axes; gains are
+/// clamped to `[0.5, 2.0]` and offsets to `[-0.5, 0.5]` so a degenerate fit
+/// cannot produce wild predictions.
+pub fn fit_affine_refinement(
+    pred: &[(f32, f32)],
+    truth: &[(f32, f32)],
+) -> Result<AffineRefinement, CalibrationError> {
+    const NO_SPREAD: &str = "predictions have no spread on one axis";
+    if pred.len() != truth.len() || pred.len() < 4 {
+        return Err(CalibrationError::RefinementFitFailed(
+            "need at least 4 prediction/truth pairs".into(),
+        ));
+    }
+    let axis = |p: &[f32], t: &[f32]| -> Result<(f32, f32), CalibrationError> {
+        let n = p.len() as f64;
+        let mp = p.iter().map(|&x| x as f64).sum::<f64>() / n;
+        let mt = t.iter().map(|&x| x as f64).sum::<f64>() / n;
+        let var = p.iter().map(|&x| (x as f64 - mp).powi(2)).sum::<f64>();
+        if var < 1e-6 {
+            return Err(CalibrationError::RefinementFitFailed(NO_SPREAD.into()));
+        }
+        let cov = p.iter().zip(t).map(|(&x, &y)| (x as f64 - mp) * (y as f64 - mt)).sum::<f64>();
+        let gain = (cov / var).clamp(0.5, 2.0);
+        let offset = (mt - gain * mp).clamp(-0.5, 0.5);
+        Ok((gain as f32, offset as f32))
+    };
+    let (gain_u, offset_u) = axis(
+        &pred.iter().map(|p| p.0).collect::<Vec<_>>(),
+        &truth.iter().map(|t| t.0).collect::<Vec<_>>(),
+    )?;
+    let (gain_v, offset_v) = axis(
+        &pred.iter().map(|p| p.1).collect::<Vec<_>>(),
+        &truth.iter().map(|t| t.1).collect::<Vec<_>>(),
+    )?;
+    Ok(AffineRefinement { gain_u, gain_v, offset_u, offset_v })
 }
 
 /// Feature standardisation statistics stored with a profile.
@@ -731,6 +811,9 @@ pub struct DisplayCalibration {
     pub weights_v: Vec<f64>,
     /// Pixel bias applied for a recentre/nudge.
     pub bias_recentre_px: [f32; 2],
+    /// Diagnostic-driven affine correction (fitted after calibration).
+    #[serde(default)]
+    pub refinement: Option<AffineRefinement>,
     pub validation: ValidationMetrics,
 }
 
@@ -799,6 +882,11 @@ impl ScreenMapping for CalibrationProfile {
             + display.bias_recentre_px[0] as f64 / display.rect.w.max(1.0) as f64;
         let mut v = dot(&display.weights_v, &phi)
             + display.bias_recentre_px[1] as f64 / display.rect.h.max(1.0) as f64;
+        if let Some(refinement) = &display.refinement {
+            let (ru, rv) = refinement.apply(u, v);
+            u = ru;
+            v = rv;
+        }
         u = u.clamp(-0.02, 1.02);
         v = v.clamp(-0.02, 1.02);
         Some((u as f32, v as f32))

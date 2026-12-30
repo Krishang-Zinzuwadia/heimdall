@@ -446,6 +446,7 @@ impl CalibrationFlow {
                     weights_v: fit.weights_v.clone(),
                     bias_recentre_px: [0.0, 0.0],
                     validation,
+                    refinement: None,
                 }],
                 selection: "single_display".into(),
             },

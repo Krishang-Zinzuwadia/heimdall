@@ -130,6 +130,18 @@ enum ProfileCommand {
     DeleteIntent,
     /// Delete all stored Heimdall data
     DeleteAll,
+    /// Fit a diagnostic-driven affine refinement from a gaze diagnostic run
+    Refine {
+        /// Tracking dump CSV written by the diagnostic (`<base>.tracking.csv`)
+        #[arg(long)]
+        tracking: std::path::PathBuf,
+        /// Dot timestamp CSV written by the diagnostic (`<base>.events.csv`)
+        #[arg(long)]
+        events: std::path::PathBuf,
+        /// Display id to refine (defaults to the first calibrated display)
+        #[arg(long)]
+        display: Option<String>,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -513,6 +525,33 @@ fn run() -> Result<()> {
                 ProfileCommand::DeleteAll => {
                     store.delete_all_data()?;
                     println!("all Heimdall data deleted from {}", paths.root().display());
+                }
+                ProfileCommand::Refine { tracking, events, display } => {
+                    let options = heimdall_app::refine::RefineOptions {
+                        tracking_csv: tracking.clone(),
+                        events_csv: events.clone(),
+                        display_id: display.clone(),
+                    };
+                    let report = heimdall_app::refine::refine_calibration(&store, &options)?;
+                    println!(
+                        "alignment delta: {:+.0} ms (correlation u={:.2} v={:.2}, {} dots)",
+                        report.alignment_delta_ms,
+                        report.correlation.0,
+                        report.correlation.1,
+                        report.dots_used
+                    );
+                    println!(
+                        "refinement: gain_u={:.3} gain_v={:.3} offset_u={:+.3} offset_v={:+.3}",
+                        report.refinement.gain_u,
+                        report.refinement.gain_v,
+                        report.refinement.offset_u,
+                        report.refinement.offset_v
+                    );
+                    println!(
+                        "median per-dot error: {:.0} px -> {:.0} px",
+                        report.err_before_px, report.err_after_px
+                    );
+                    println!("refinement stored; restart any running runtime to load it");
                 }
             }
             Ok(())
