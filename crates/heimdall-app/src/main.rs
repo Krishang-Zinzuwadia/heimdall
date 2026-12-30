@@ -130,6 +130,13 @@ enum ProfileCommand {
     DeleteIntent,
     /// Delete all stored Heimdall data
     DeleteAll,
+    /// Fit and store a calibration profile from a captured calibration run
+    FitFromSamples {
+        /// Calibration samples CSV (`HEIMDALL_CALIBRATION_DUMP` file);
+        /// a sibling `<file>.validation.csv` supplies the check-dot errors
+        #[arg(long = "samples", required = true)]
+        samples: std::path::PathBuf,
+    },
     /// Fit a diagnostic-driven affine refinement from gaze diagnostic runs
     Refine {
         /// Tracking dump CSV written by the diagnostic (`<base>.tracking.csv`);
@@ -537,6 +544,26 @@ fn run() -> Result<()> {
                 ProfileCommand::DeleteAll => {
                     store.delete_all_data()?;
                     println!("all Heimdall data deleted from {}", paths.root().display());
+                }
+                ProfileCommand::FitFromSamples { samples } => {
+                    let config = Config::load_resolving(cli.config.as_deref(), &paths)?;
+                    let report = heimdall_app::offline_fit::fit_offline(
+                        &config,
+                        &paths,
+                        &store,
+                        &heimdall_app::offline_fit::OfflineFitOptions {
+                            samples_csv: samples.clone(),
+                        },
+                    )?;
+                    println!(
+                        "fitted {} samples across {} points -> profile {}",
+                        report.samples, report.training_points, report.profile_id
+                    );
+                    println!(
+                        "validation: median {:.2} deg, p90 {:.2} deg, status {:?}",
+                        report.validation.median_deg, report.validation.p90_deg, report.status
+                    );
+                    println!("calibration stored; restart any running runtime to load it");
                 }
                 ProfileCommand::Refine { tracking, events, reset_refinement, display } => {
                     if tracking.len() != events.len() {

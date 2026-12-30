@@ -105,7 +105,7 @@ pub struct CalibrationOutcome {
     pub validation: ValidationMetrics,
 }
 
-fn live_point_samples(samples: &[CalibrationSample]) -> Vec<CalibrationSample> {
+pub fn live_point_samples(samples: &[CalibrationSample]) -> Vec<CalibrationSample> {
     use std::collections::BTreeMap;
 
     let mut groups: BTreeMap<usize, Vec<&CalibrationSample>> = BTreeMap::new();
@@ -140,7 +140,7 @@ fn live_point_samples(samples: &[CalibrationSample]) -> Vec<CalibrationSample> {
     points
 }
 
-fn fit_live_calibration(
+pub fn fit_live_calibration(
     points: &[CalibrationSample],
     degree: u32,
     lambda: f64,
@@ -180,7 +180,7 @@ fn evaluate_validation_fit(
     let mut errors = Vec::new();
     for group in groups.values() {
         // Per-dot mean prediction error (frame noise averages out; the
-        // trimmed_frame_errors gate across dots handles flinch dots).
+        // robust_validation_errors gate across dots handles weak regions).
         let n = group.len() as f32;
         let mut mean_u = 0.0_f32;
         let mut mean_v = 0.0_f32;
@@ -197,7 +197,7 @@ fn evaluate_validation_fit(
         let dy = (mean_v - target_v) * rect.h;
         errors.push((dx * dx + dy * dy).sqrt());
     }
-    Some(compute_validation_metrics(&trimmed_frame_errors(&errors, 4.0), params.pixels_per_degree))
+    Some(compute_validation_metrics(&robust_validation_errors(&errors), params.pixels_per_degree))
 }
 
 /// Builds the training grid in presentation order: centre first, then outer
@@ -290,33 +290,23 @@ pub fn validation_grid() -> Vec<(f32, f32)> {
     ]
 }
 
-/// Drops frame errors whose deviation from the median exceeds
-/// `mad_scale` median-absolute-deviations, so a blink or flinch frame cannot
-/// poison the validation gate while a systematically bad point still fails.
-/// Short inputs are returned unchanged.
-pub fn trimmed_frame_errors(errors: &[f32], mad_scale: f32) -> Vec<f32> {
-    if errors.len() < 8 {
-        return errors.to_vec();
-    }
+/// Robust validation errors: drops the 2 worst dots (1 when only 5-7 dots
+/// contributed) so the gate measures typical-region quality. A single weak
+/// region — e.g. the screen-bottom row, where looking down half-occludes
+/// the pupils with eyelids — cannot fail an otherwise good session, while a
+/// globally broken mapping still fails on its best regions.
+pub fn robust_validation_errors(errors: &[f32]) -> Vec<f32> {
+    let drop = if errors.len() >= 8 {
+        2
+    } else if errors.len() >= 5 {
+        1
+    } else {
+        0
+    };
     let mut sorted = errors.to_vec();
     sorted.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-    let median = |values: &[f32]| -> f32 {
-        let n = values.len();
-        if n % 2 == 1 {
-            values[n / 2]
-        } else {
-            (values[n / 2 - 1] + values[n / 2]) / 2.0
-        }
-    };
-    let med = median(&sorted);
-    let mut deviations: Vec<f32> = errors.iter().map(|e| (e - med).abs()).collect();
-    deviations.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-    let mad = median(&deviations);
-    if mad <= 1e-6 {
-        return errors.to_vec();
-    }
-    let cutoff = med + mad_scale * 1.4826 * mad;
-    errors.iter().copied().filter(|e| *e <= cutoff).collect()
+    sorted.truncate(sorted.len().saturating_sub(drop));
+    sorted
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -882,7 +872,7 @@ impl CalibrationFlow {
                             }
                         }
                         // The gate uses the per-dot MEAN error (frame noise
-                        // averages out); trimmed_frame_errors then drops a
+                        // averages out); robust_validation_errors then drops the
                         // flinch dot across the 9-dot set.
                         errors_px.push(err_px);
                         for &features in &current_features {
@@ -908,7 +898,7 @@ impl CalibrationFlow {
                         if next >= points.len() {
                             let mut chosen_fit = fit.clone();
                             let mut chosen_validation = compute_validation_metrics(
-                                &trimmed_frame_errors(&errors_px, 4.0),
+                                &robust_validation_errors(&errors_px),
                                 params.pixels_per_degree,
                             );
                             if !matches!(

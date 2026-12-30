@@ -11,6 +11,7 @@ pub mod controller;
 #[cfg(feature = "live")]
 pub mod live;
 pub mod models;
+pub mod offline_fit;
 pub mod performance;
 pub mod profile_store;
 pub mod refine;
