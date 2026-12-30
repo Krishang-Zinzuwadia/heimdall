@@ -165,6 +165,13 @@ pub struct CursorConfig {
     pub one_euro_beta: f32,
     pub one_euro_d_cutoff_hz: f32,
     pub deadband_deg: f32,
+    /// Whether physical-mouse preemption is active at all. Disabled by
+    /// default during the live-testing phase: cursor readback on scaled
+    /// displays (DPI 125–150%) drifts far past `mouse_preempt_px` between
+    /// injected logical targets and physical cursor positions, which made
+    /// "mouse override" fire without any mouse movement. Re-enable once the
+    /// readback path is calibrated against physical pixels.
+    pub mouse_preempt_enabled: bool,
     pub mouse_preempt_px: f32,
     pub mouse_preempt_cooldown_ms: u32,
     pub mouse_override: MouseOverridePolicy,
@@ -178,6 +185,7 @@ impl Default for CursorConfig {
             one_euro_beta: 0.01,
             one_euro_d_cutoff_hz: 1.0,
             deadband_deg: 0.4,
+            mouse_preempt_enabled: false,
             mouse_preempt_px: 15.0,
             mouse_preempt_cooldown_ms: 1500,
             mouse_override: MouseOverridePolicy::Suspend,

@@ -137,8 +137,11 @@ recommends **dwell-only** mode.
   wink test.
 - **Safety guards:** arm grace (400 ms), pre-blink spatial stability, 400 ms
   post-click cooldown, re-arm requires movement ≥ 2° or a new fixation,
-  foreground-window changes cancel pending gestures, physical mouse movement
-  preempts gaze control for 1.5 s.
+  foreground-window changes cancel pending gestures. Physical-mouse
+  preemption (`cursor.mouse_preempt_enabled`) is **disabled by default** in the
+  current testing phase (cursor readback on scaled displays drifts and fired
+  spurious overrides); set `mouse_preempt_enabled = true` in the config to
+  re-enable the 1.5 s preemption window.
 - **Face lost:** pauses immediately; auto-disarms after 10 s.
 
 ## Settings

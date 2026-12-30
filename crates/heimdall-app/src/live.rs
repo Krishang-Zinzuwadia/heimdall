@@ -294,7 +294,14 @@ impl LivePump {
             }
         }
 
-        if controller.state() == SessionState::Tracking {
+        // Physical-mouse preemption. Disabled while
+        // `cursor.mouse_preempt_enabled` is false (the current testing
+        // default): cursor readback on scaled displays drifts far past
+        // `mouse_preempt_px` from the injected logical target, which fired
+        // "mouse override" without any mouse movement.
+        if controller.state() == SessionState::Tracking
+            && controller.config().cursor.mouse_preempt_enabled
+        {
             if let Some(actual) = controller.pointer_backend().cursor_pos() {
                 if let Some(expected) = self.last_injected {
                     let dx = actual.x - expected.x;
@@ -666,7 +673,17 @@ mod tests {
         pointer: Box<dyn heimdall_platform::PointerBackend>,
         camera: Box<dyn FrameSource>,
     ) -> Controller {
-        let options = ControllerOptions::new(Config::default(), paths.clone());
+        test_controller_with(paths, vision, pointer, camera, Config::default())
+    }
+
+    fn test_controller_with(
+        paths: &Paths,
+        vision: Box<dyn VisionProcessor>,
+        pointer: Box<dyn heimdall_platform::PointerBackend>,
+        camera: Box<dyn FrameSource>,
+        config: Config,
+    ) -> Controller {
+        let options = ControllerOptions::new(config, paths.clone());
         let deps = ControllerDeps {
             vision,
             pointer,
@@ -977,5 +994,109 @@ mod tests {
         assert_eq!(options.calibration_collect_ms, 2000);
         assert_eq!(options.config.activation.arm_timeout_ms, 4_000);
         assert!(!options.accept_degraded_calibration);
+    }
+
+    /// Pointer whose cursor readback sits far away from any injected target —
+    /// models the scaled-display (DPI) drift that used to fire "mouse
+    /// override" without any mouse movement.
+    struct DriftPointer;
+
+    impl heimdall_platform::PointerBackend for DriftPointer {
+        fn move_pointer(
+            &mut self,
+            _x: f32,
+            _y: f32,
+        ) -> Result<(), heimdall_platform::PlatformError> {
+            Ok(())
+        }
+        fn click(
+            &mut self,
+            _button: heimdall_core::intent::ClickButton,
+        ) -> Result<(), heimdall_platform::PlatformError> {
+            Ok(())
+        }
+        fn cursor_pos(&self) -> Option<heimdall_core::tracker::Point> {
+            Some(heimdall_core::tracker::Point::new(5000.0, 5000.0))
+        }
+        fn name(&self) -> &str {
+            "drift-pointer"
+        }
+    }
+
+    /// Runs the pump until Tracking with a fixed gaze sample, returning the
+    /// events observed while tracking.
+    fn pump_until_tracking_events(
+        config: Config,
+        pointer: Box<dyn heimdall_platform::PointerBackend>,
+    ) -> Vec<ControllerEvent> {
+        let tmp = TempPaths::new("preempt");
+        let paths = tmp.paths();
+        let (camera, handle) = FakeCamera::new();
+        let (vision, vision_handle) =
+            ScriptedVisionProcessor::new("scripted", ScriptedSample::no_face());
+        let mut controller =
+            test_controller_with(&paths, Box::new(vision), pointer, Box::new(camera), config);
+        let (_tx, rx) = mpsc::channel();
+        let mut pump = LivePump::from_parts(None, Some(rx));
+
+        let mut now = 4_000_000u64;
+        handle.set_now(now);
+        controller.handle_chord_action(ChordAction::Toggle, now);
+
+        let mut events = Vec::new();
+        for _ in 0..2500 {
+            now += 33;
+            handle.set_now(now);
+            let state = controller.state();
+            let epoch = controller.epoch();
+            let sample = match state {
+                SessionState::Arming => ScriptedSample::face_only(),
+                SessionState::Calibrating => controller
+                    .calibration_target()
+                    .map(|(u, v)| gaze_sample(epoch, u, v))
+                    .unwrap_or_else(ScriptedSample::face_only),
+                SessionState::Tracking => gaze_sample(epoch, 0.5, 0.5),
+                SessionState::Paused => ScriptedSample::face_only(),
+                _ => ScriptedSample::no_face(),
+            };
+            vision_handle.set(sample);
+            let step_events = pump.step(&mut controller, now);
+            if state == SessionState::Tracking {
+                events.extend(step_events);
+            }
+            if controller.state() == SessionState::Tracking {
+                // Collect a few extra tracking steps so the readback would
+                // have had multiple chances to fire the override.
+                for _ in 0..10 {
+                    now += 33;
+                    handle.set_now(now);
+                    vision_handle.set(gaze_sample(controller.epoch(), 0.5, 0.5));
+                    events.extend(pump.step(&mut controller, now));
+                }
+                break;
+            }
+        }
+        assert_eq!(controller.state(), SessionState::Tracking, "never reached tracking");
+        events
+    }
+
+    #[test]
+    fn mouse_preempt_disabled_by_default_ignores_cursor_drift() {
+        let events = pump_until_tracking_events(Config::default(), Box::new(DriftPointer));
+        assert!(
+            !events.iter().any(|e| matches!(e, ControllerEvent::MouseOverride { .. })),
+            "mouse override fired with preemption disabled: {events:?}"
+        );
+    }
+
+    #[test]
+    fn mouse_preempt_enabled_fires_on_cursor_drift() {
+        let mut config = Config::default();
+        config.cursor.mouse_preempt_enabled = true;
+        let events = pump_until_tracking_events(config, Box::new(DriftPointer));
+        assert!(
+            events.iter().any(|e| matches!(e, ControllerEvent::MouseOverride { .. })),
+            "mouse override did not fire with preemption enabled: {events:?}"
+        );
     }
 }
