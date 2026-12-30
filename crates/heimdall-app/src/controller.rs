@@ -49,6 +49,7 @@ fn dump_tracking_frame(
     predicted: Option<heimdall_core::tracker::Point>,
     target: Option<&heimdall_core::tracker::PointerTarget>,
     last_injected: Option<(f32, f32)>,
+    eyes: Option<(heimdall_vision::EyeDiagnostics, heimdall_vision::EyeDiagnostics)>,
 ) {
     use std::io::Write;
     let Ok(base) = std::env::var("HEIMDALL_TRACKING_DUMP") else {
@@ -63,7 +64,13 @@ fn dump_tracking_frame(
     let mut line = String::new();
     if !exists {
         line.push_str(
-            "ts_ms,epoch,face,quality_ok,eyes_closed,drop,confidence,u_pred,v_pred,pred_x,pred_y,target_x,target_y,target_fixation,inj_x,inj_y\n",
+            "ts_ms,epoch,face,quality_ok,eyes_closed,drop,confidence,u_pred,v_pred,pred_x,pred_y,target_x,target_y,target_fixation,inj_x,inj_y",
+        );
+        for i in 0..heimdall_core::calibration::FEATURE_DIM {
+            line.push_str(&format!(",f{i}"));
+        }
+        line.push_str(
+            ",ccon_l,ccon_r,open_l,open_r,base_l,base_r,roi_luma_l,roi_luma_r,blink_l,blink_r\n",
         );
     }
     let (px, py) = predicted.map(|p| (p.x, p.y)).unwrap_or((f32::NAN, f32::NAN));
@@ -72,7 +79,7 @@ fn dump_tracking_frame(
         target.map(|t| (t.x, t.y, t.fixation)).unwrap_or((f32::NAN, f32::NAN, false));
     let (ix, iy) = last_injected.unwrap_or((f32::NAN, f32::NAN));
     line.push_str(&format!(
-        "{},{},{},{},{},{},{:.4},{:.4},{:.4},{:.1},{:.1},{:.1},{:.1},{},{:.1},{:.1}\n",
+        "{},{},{},{},{},{},{:.4},{:.4},{:.4},{:.1},{:.1},{:.1},{:.1},{},{:.1},{:.1}",
         out.ts_ms,
         out.epoch.0,
         out.face_present,
@@ -90,6 +97,37 @@ fn dump_tracking_frame(
         ix,
         iy,
     ));
+    if let Some(sample) = &out.sample {
+        for value in sample.features.as_slice() {
+            line.push_str(&format!(",{value:.6}"));
+        }
+    } else {
+        for _ in 0..heimdall_core::calibration::FEATURE_DIM {
+            line.push_str(",-");
+        }
+    }
+    if let Some((le, re)) = eyes {
+        line.push_str(&format!(
+            ",{:.4},{:.4},{:.4},{:.4},{:.4},{:.4},{:.1},{:.1}",
+            le.center_contrast,
+            re.center_contrast,
+            le.openness,
+            re.openness,
+            le.baseline,
+            re.baseline,
+            le.mean_luma,
+            re.mean_luma,
+        ));
+    } else {
+        line.push_str(",-,-,-,-,-,-,-,-");
+    }
+    match (out.blink.left, out.blink.right) {
+        (Some(l), Some(r)) => line.push_str(&format!(",{l:.3},{r:.3}")),
+        (Some(l), None) => line.push_str(&format!(",{l:.3},-")),
+        (None, Some(r)) => line.push_str(&format!(",-,{r:.3}")),
+        (None, None) => line.push_str(",-,-"),
+    }
+    line.push('\n');
     if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
         let _ = file.write_all(line.as_bytes());
     }
@@ -835,6 +873,7 @@ impl Controller {
             predicted,
             target.as_ref(),
             self.last_pointer_sent,
+            self.vision.eye_diagnostics(),
         );
 
         if let Some(target) = &target {

@@ -28,6 +28,12 @@ pub struct WebcamGeometryConfig {
     pub baseline_floor: f32,
     pub baseline_default: f32,
     pub baseline_max: f32,
+    /// Minimum eye-ROI mean luma to trust the openness/closure signal.
+    /// Below this the ROI is too dark to judge openness (a closed eyelid in
+    /// decent light is still skin-bright, so brightness alone separates
+    /// "too dark to tell" from "genuinely closed") — the closure is reported
+    /// as "not observed" instead of a confident wrong value.
+    pub roi_min_luma: f32,
     pub gaze_yaw_gain: f32,
     pub gaze_pitch_gain: f32,
 }
@@ -48,6 +54,7 @@ impl Default for WebcamGeometryConfig {
             baseline_floor: 0.005,
             baseline_default: 0.05,
             baseline_max: 0.10,
+            roi_min_luma: 26.0,
             gaze_yaw_gain: 35.0,
             gaze_pitch_gain: 25.0,
         }
@@ -501,10 +508,16 @@ impl WebcamGeometry {
         let openness = center_contrast.max(0.0);
         let floor = self.cfg.baseline_floor;
         let default_baseline = self.cfg.baseline_default.max(floor);
+        // Signal-reliability gate: a very dark ROI cannot support an
+        // openness judgment — in dim light the open-eye contrast collapses
+        // into the closed-eye range and every frame reads "closed", while a
+        // genuinely closed eyelid in decent light stays skin-bright. Report
+        // "not observed" instead of a confident wrong closure.
+        let roi_reliable = mean >= self.cfg.roi_min_luma;
         let baseline_for_closure =
             self.baseline_open[eye_index].unwrap_or(default_baseline).max(floor);
         let raw_closure = (1.0 - openness / baseline_for_closure.max(floor)).clamp(0.0, 1.0);
-        if raw_closure < 0.45 {
+        if roi_reliable && raw_closure < 0.45 {
             let target = openness.min(self.cfg.baseline_max).max(floor);
             let updated = (baseline_for_closure
                 + self.cfg.baseline_update_alpha * (target - baseline_for_closure))
@@ -514,7 +527,7 @@ impl WebcamGeometry {
         let baseline = self.baseline_open[eye_index].unwrap_or(baseline_for_closure);
         let previous = self.closure_smoothed[eye_index];
         let smoothed = mix(previous, raw_closure, self.cfg.closure_raw_alpha).clamp(0.0, 1.0);
-        self.closure_smoothed[eye_index] = Some(smoothed);
+        self.closure_smoothed[eye_index] = if roi_reliable { Some(smoothed) } else { None };
 
         let confidence = if weight_sum > 0.0 {
             (0.6 + 0.4 * contrast).clamp(0.0, 1.0)
@@ -544,7 +557,7 @@ impl WebcamGeometry {
         };
         EyeState {
             offset: self.offset_smoothed[eye_index],
-            closure: Some(smoothed),
+            closure: if roi_reliable { Some(smoothed) } else { None },
             confidence,
             metrics,
         }
@@ -580,6 +593,15 @@ pub struct WebcamVision {
     last_stats: FrameStats,
     last_gaze: Option<GazeVector>,
     calibration_mode: bool,
+    /// Tracking-mode temporal smoothing state for the ONNX gaze direction
+    /// (yaw, pitch, x, y). Calibration mode keeps raw features for the fit;
+    /// tracking smooths to tame per-frame model/iris noise.
+    gaze_ema: Option<(f32, f32, f32, f32)>,
+    /// Tracking-mode temporal smoothing state for the iris offsets
+    /// (left x/y, right x/y).
+    iris_ema: Option<[[f32; 2]; 2]>,
+    /// Epoch the EMA state was last updated for (reset on session change).
+    ema_epoch: u64,
 }
 
 impl WebcamVision {
@@ -597,6 +619,9 @@ impl WebcamVision {
             last_stats: FrameStats::default(),
             last_gaze: None,
             calibration_mode: false,
+            gaze_ema: None,
+            iris_ema: None,
+            ema_epoch: 0,
         }
     }
 
@@ -638,6 +663,11 @@ impl WebcamVision {
 impl VisionProcessor for WebcamVision {
     fn process(&mut self, frame: &Frame) -> Result<VisionOutput, VisionError> {
         self.geometry.sync_epoch(frame.epoch.0);
+        if self.ema_epoch != frame.epoch.0 {
+            self.ema_epoch = frame.epoch.0;
+            self.gaze_ema = None;
+            self.iris_ema = None;
+        }
         self.last_face = None;
         self.last_observation = None;
         self.last_gaze = None;
@@ -666,7 +696,7 @@ impl VisionProcessor for WebcamVision {
         let multiple_faces = sorted.len() > 1 && sorted[1].face.area() >= primary.face.area() * 0.5;
         self.last_face = Some(primary);
 
-        let observation = self.geometry.observe(
+        let mut observation = self.geometry.observe(
             frame,
             &primary.face,
             &primary.keypoints,
@@ -696,12 +726,43 @@ impl VisionProcessor for WebcamVision {
         let allow_closed_sample =
             self.calibration_mode && matches!(drop_reason, Some(SampleDropReason::EyesClosed));
         if quality.is_ok() && (drop_reason.is_none() || allow_closed_sample) {
-            let gaze = match &mut self.gaze {
+            let mut gaze = match &mut self.gaze {
                 Some(estimator) => {
                     estimator.estimate(frame, &primary.as_detection(), &landmarks)?
                 }
                 None => observation.fallback_gaze,
             };
+            // Tracking-mode temporal smoothing: the calibration fit is
+            // trained on raw features, but per-frame ONNX/iris noise makes
+            // raw tracking predictions swing hundreds of pixels. A light EMA
+            // keeps the mean while damping the noise; real gaze shifts are
+            // persistent and catch up within a few frames.
+            if !self.calibration_mode {
+                const TRACK_EMA_ALPHA: f32 = 0.4;
+                let raw = (gaze.yaw_deg, gaze.pitch_deg, gaze.x, gaze.y);
+                let ema = self.gaze_ema.get_or_insert(raw);
+                ema.0 += TRACK_EMA_ALPHA * (raw.0 - ema.0);
+                ema.1 += TRACK_EMA_ALPHA * (raw.1 - ema.1);
+                ema.2 += TRACK_EMA_ALPHA * (raw.2 - ema.2);
+                ema.3 += TRACK_EMA_ALPHA * (raw.3 - ema.3);
+                gaze.yaw_deg = ema.0;
+                gaze.pitch_deg = ema.1;
+                gaze.x = ema.2;
+                gaze.y = ema.3;
+
+                let raw_iris = [
+                    [observation.iris.left[0], observation.iris.left[1]],
+                    [observation.iris.right[0], observation.iris.right[1]],
+                ];
+                let iris_ema = self.iris_ema.get_or_insert(raw_iris);
+                for eye in 0..2 {
+                    for k in 0..2 {
+                        iris_ema[eye][k] += TRACK_EMA_ALPHA * (raw_iris[eye][k] - iris_ema[eye][k]);
+                    }
+                }
+                observation.iris.left = iris_ema[0];
+                observation.iris.right = iris_ema[1];
+            }
             self.last_gaze = Some(gaze);
             let features = assemble_features(
                 &primary.face,
